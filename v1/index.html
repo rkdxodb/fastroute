@@ -1,0 +1,645 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>빠른길 추천 프로토타입</title>
+<meta name="claude:search" content="수도권 대중교통 빠른 길 추천 모바일 웹앱 프로토타입. 출발지와 도착지를 넣거나 시나리오 프리셋 세 개 중 하나를 골라 분석하면 도로 소통, 다음 배차까지 남은 시간, 환승 대기를 합친 AI 브리핑과 빠른 순 경로 카드가 나온다. 흰 카드와 네이비·블루 포인트의 카카오맵·토스 같은 길찾기 화면이며, 정렬 토글과 펼쳐지는 구간 상세가 있다.">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/pretendard@1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
+<script src="https://cdn.tailwindcss.com/3.4.16"></script>
+<script>
+tailwind.config = { theme: { extend: {
+  colors: { outer:'var(--outer)', ground:'var(--bg)', card:'var(--card)', ink:'var(--ink)', sub:'var(--sub)', faint:'var(--faint)', line:'var(--line)', soft:'var(--soft)', navy:'var(--navy)', brand:'var(--brand)', brandsoft:'var(--brandsoft)', ok:'var(--ok)', oksoft:'var(--oksoft)', warn:'var(--warn)', warnsoft:'var(--warnsoft)', bad:'var(--bad)', badsoft:'var(--badsoft)' },
+  fontFamily: { sans: ['"Pretendard Variable"', 'Pretendard', '-apple-system', '"Apple SD Gothic Neo"', '"Malgun Gothic"', 'system-ui', 'sans-serif'] }
+} } };
+</script>
+<style>
+/* VOICE everyday utility: a commuter's transit app, calm, exact, quick to read
+   IDEA a shipped Korean transit app screen in the Kakao Map / Naver Map / Toss tone
+   PICTURE route cards with proportional time bars painted in real line colours
+   COLOUR white cards, navy header #0B1B3F, action blue #1E5EFF, subway and bus line colours as data
+   TYPE Pretendard 800 for the big minutes + Pretendard text
+   LAYOUT one 440px phone column; on a laptop a navy field with a short intro at left */
+:root{color-scheme:light dark;
+  --outer:light-dark(#0B1B3F,#050A16);--bg:light-dark(#F2F4F7,#0A1020);--card:light-dark(#FFFFFF,#131B2E);
+  --ink:light-dark(#0F1A2E,#EEF2F8);--sub:light-dark(#5B6677,#9AA6B8);--faint:light-dark(#6E7889,#7D899C);
+  --line:light-dark(#E5E8EE,#232D44);--soft:light-dark(#F4F6F9,#1A2338);--navy:light-dark(#0B1B3F,#0E1E44);
+  --brand:light-dark(#1E5EFF,#5B8CFF);--brandsoft:light-dark(#E8EFFF,#1B2A52);
+  --ok:light-dark(#047857,#34D399);--oksoft:light-dark(#E3F5EC,#10322A);
+  --warn:light-dark(#B45309,#FBBF24);--warnsoft:light-dark(#FEF3E2,#3A2A0E);
+  --bad:light-dark(#C9252C,#F87171);--badsoft:light-dark(#FDECEC,#3A1518);
+  --walk:light-dark(#C5CBD6,#3A4560)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--outer);color:var(--ink);overflow-x:clip;-webkit-font-smoothing:antialiased;word-break:keep-all;overflow-wrap:break-word}
+.num{font-variant-numeric:tabular-nums;letter-spacing:-.03em}
+.fade-up{animation:fu .35s ease both}
+@keyframes fu{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+.acc{display:grid;grid-template-rows:0fr;transition:grid-template-rows .28s ease}
+.acc.on{grid-template-rows:1fr}
+.acc>div{overflow:hidden}
+:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
+.splash{min-height:100vh;display:grid;place-items:center;color:#fff;font:600 15px/1.5 system-ui,sans-serif}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div id="root"><div class="splash" id="splash">빠른길 불러오는 중…</div></div>
+<script>setTimeout(function(){if(!window.__mounted){var s=document.getElementById('splash');if(s)s.textContent='라이브러리를 불러오지 못했어요. 네트워크를 확인한 뒤 새로고침해 주세요.';}},12000);</script>
+<script src="https://unpkg.com/react@18.3.1/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js"></script>
+<script>window.react = window.React;</script>
+<script src="https://unpkg.com/lucide-react@0.469.0/dist/umd/lucide-react.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone@7.26.4/babel.min.js"></script>
+<script type="text/babel" data-presets="react">
+const { useState, useMemo, useRef, useLayoutEffect, useEffect } = React;
+const LX = window.LucideReact || {};
+function Ico({ n, size = 16, className = '', strokeWidth = 2 }) {
+  const C = LX[n];
+  return C ? <C size={size} strokeWidth={strokeWidth} className={className} aria-hidden="true" /> : <span style={{ display: 'inline-block', width: size, height: size }} />;
+}
+
+/* ───── 노선 색 (수도권 공식 노선색 기준) ───── */
+const LINES = {
+  '2': { c: '#00A84D', t: '#fff' }, '3': { c: '#EF7C1C', t: '#fff' }, '5': { c: '#996CAC', t: '#fff' },
+  '8': { c: '#E6186C', t: '#fff' }, '9': { c: '#BDB092', t: '#2B2410' },
+  S: { c: '#D4003B', t: '#fff' }, K: { c: '#77C4A3', t: '#0D3324' },
+  B: { c: '#3D5BAB', t: '#fff', s: '간선' }, J: { c: '#3B9F37', t: '#fff', s: '지선' }, G: { c: '#E60012', t: '#fff', s: '광역' },
+};
+
+/* ───── 더미 시나리오 데이터 ─────
+   walk: 도보 / xfer: 환승 통로 도보 / ride: 탑승
+   eta  = 지금부터 첫 차량이 승강장·정류장에 오기까지(실시간 도착 정보) — 첫 탑승 구간만
+   wait = 환승 후 대기(분), hw = 평균 배차 간격, usual = 평소 소요, crit = 놓치면 가장 타격이 큰 구간 */
+const W = (min, a, b) => ({ t: 'walk', min, a, b });
+const X = (min, at, a, b) => ({ t: 'xfer', min, at, a, b });
+const S = (line, name, dir, from, to, stops, min, o) => ({ t: 'ride', mode: 'sub', line, name, dir, from, to, stops, min, ...o });
+const B = (line, name, dir, from, to, stops, min, o) => ({ t: 'ride', mode: 'bus', line, name, dir, from, to, stops, min, ...o });
+
+const SCN = [
+  { id: 'A', icon: 'BriefcaseBusiness', label: '출근길 버스 정체', blurb: '출근 시간 도로 정체, 지하철 환승이 유리한 상황',
+    from: '강동역', to: '강남역', depart: '08:12', day: '화', wx: { i: 'Sun', t: '맑음 -1°C' },
+    road: { lv: 2, where: '천호대로·테헤란로', kmh: 14 },
+    vars: ['출근길 정체', '버스 지연', '지하철 배차 3~8분'],
+    note: '출근 차량이 몰려 버스가 평소보다 최대 {d}분 더 걸려요.',
+    routes: [
+      { id: 'A1', risk: 1, why: '환승 2회 · 잠실역 환승 통로가 붐벼요', segs: [
+        W(3, '강동역 4번 출구', '5호선 승강장'),
+        S('5', '5호선', '방화행', '강동', '천호', 1, 2, { eta: 4, hw: 4, crowd: 72 }),
+        X(4, '천호', '5호선', '8호선'),
+        S('8', '8호선', '모란행', '천호', '잠실', 3, 6, { wait: 1, hw: 6, crowd: 64 }),
+        X(5, '잠실', '8호선', '2호선'),
+        S('2', '2호선', '내선순환', '잠실', '강남', 6, 12, { wait: 1, hw: 3, crowd: 88, crit: true }),
+        W(2, '강남역 승강장', '11번 출구')] },
+      { id: 'A2', risk: 2, why: '9호선 급행 혼잡 97% · 한 대 보낼 수 있어요', segs: [
+        W(3, '강동역 4번 출구', '5호선 승강장'),
+        S('5', '5호선', '마천행', '강동', '올림픽공원', 2, 4, { eta: 6, hw: 8, crowd: 58 }),
+        X(7, '올림픽공원', '5호선', '9호선'),
+        S('9', '9호선 급행', '개화행 급행', '올림픽공원', '신논현', 6, 15, { wait: 2, hw: 7, crowd: 97, crit: true }),
+        W(8, '신논현역 6번 출구', '강남역 11번 출구')] },
+      { id: 'A3', risk: 2, why: '천호대로·테헤란로 정체 구간을 그대로 지나가요', segs: [
+        W(2, '강동역 1번 출구', '강동역 정류장'),
+        B('B', '340번', '강남역 방면', '강동역', '강남역', 19, 44, { eta: 1, hw: 11, usual: 28, crowd: 81, crit: true }),
+        W(3, '강남역 정류장', '강남역 11번 출구')] },
+      { id: 'A4', risk: 1, why: '버스 구간 일부 서행', segs: [
+        W(2, '강동역 1번 출구', '강동역 정류장'),
+        B('J', '3412번', '잠실 방면', '강동역', '잠실역', 8, 21, { eta: 3, hw: 9, usual: 14, crowd: 66 }),
+        X(4, '잠실', '버스', '2호선'),
+        S('2', '2호선', '내선순환', '잠실', '강남', 6, 12, { wait: 2, hw: 3, crowd: 88, crit: true }),
+        W(2, '강남역 승강장', '11번 출구')] },
+    ] },
+  { id: 'B', icon: 'Bus', label: '광역버스 곧 도착', blurb: '광역버스가 막 도착해 버스가 압도적으로 빠른 상황',
+    from: '잠실역', to: '판교역', depart: '08:35', day: '수', wx: { i: 'Cloud', t: '흐림 2°C' },
+    road: { lv: 0, where: '송파대로·분당내곡로', kmh: 58 },
+    vars: ['버스전용차로 원활', '광역버스 배차 15분', '강남역 환승 혼잡'],
+    note: '버스전용차로가 뚫려 있어 광역버스가 평소 속도로 달려요.',
+    routes: [
+      { id: 'B1', risk: 0, why: '전용차로 원활 · 좌석 여유 있어요', segs: [
+        W(3, '잠실역 4번 출구', '잠실광역환승센터'),
+        B('G', '9401번', '판교 방면', '잠실광역환승센터', '판교역', 4, 23, { eta: 4, hw: 15, usual: 23, seats: 11, crowd: 62, crit: true }),
+        W(4, '판교역 정류장', '판교역 1번 출구')] },
+      { id: 'B2', risk: 1, why: '강남역 환승 통로가 길고 붐벼요', segs: [
+        W(3, '잠실역 4번 출구', '2호선 승강장'),
+        S('2', '2호선', '내선순환', '잠실', '강남', 6, 12, { eta: 5, hw: 3, crowd: 90 }),
+        X(7, '강남', '2호선', '신분당선'),
+        S('S', '신분당선', '광교행', '강남', '판교', 4, 13, { wait: 4, hw: 6, crowd: 84, crit: true }),
+        W(3, '판교역 승강장', '1번 출구')] },
+      { id: 'B3', risk: 1, why: '환승 2회 · 첫 열차를 놓쳐 대기가 길어요', segs: [
+        W(4, '잠실역 4번 출구', '8호선 승강장'),
+        S('8', '8호선', '모란행', '잠실', '가락시장', 2, 4, { eta: 3, hw: 6, crowd: 61 }),
+        X(4, '가락시장', '8호선', '3호선'),
+        S('3', '3호선', '대화행', '가락시장', '양재', 8, 14, { wait: 3, hw: 6, crowd: 70 }),
+        X(5, '양재', '3호선', '신분당선'),
+        S('S', '신분당선', '광교행', '양재', '판교', 3, 9, { wait: 3, hw: 6, crowd: 80, crit: true }),
+        W(3, '판교역 승강장', '1번 출구')] },
+      { id: 'B4', risk: 2, why: '환승 2회 · 연결 대기가 1~2분이라 빠듯해요', segs: [
+        W(3, '잠실역 4번 출구', '2호선 승강장'),
+        S('2', '2호선', '내선순환', '잠실', '교대', 7, 14, { eta: 5, hw: 3, crowd: 90 }),
+        X(3, '교대', '2호선', '3호선'),
+        S('3', '3호선', '오금행', '교대', '양재', 2, 4, { wait: 1, hw: 6, crowd: 75, crit: true }),
+        X(5, '양재', '3호선', '신분당선'),
+        S('S', '신분당선', '광교행', '양재', '판교', 3, 9, { wait: 2, hw: 6, crowd: 80 }),
+        W(3, '판교역 승강장', '1번 출구')] },
+    ] },
+  { id: 'C', icon: 'CloudRain', label: '비 오는 날 정체', blurb: '비 오는 날 도로 정체에 배차 간격 변수까지 큰 상황',
+    from: '홍대입구역', to: '여의도역', depart: '08:20', day: '목', wx: { i: 'CloudRain', t: '비 7mm/h · 9°C' },
+    road: { lv: 2, where: '서강대교·마포대로', kmh: 11 },
+    vars: ['우천 지연', '도로 정체', '배차 간격 변수'],
+    note: '비로 차량 속도가 떨어져 버스가 평소보다 최대 {d}분 더 걸리고, 배차도 2~4분씩 밀려요.',
+    routes: [
+      { id: 'C1', risk: 2, why: '9호선 급행 혼잡 99% · 비 때문에 승객이 늘었어요', segs: [
+        W(3, '홍대입구역 9번 출구', '2호선 승강장'),
+        S('2', '2호선', '외선순환', '홍대입구', '당산', 2, 4, { eta: 5, hw: 3, crowd: 86 }),
+        X(5, '당산', '2호선', '9호선'),
+        S('9', '9호선 급행', '중앙보훈병원행 급행', '당산', '여의도', 1, 3, { wait: 2, hw: 7, crowd: 99, crit: true }),
+        W(3, '여의도역 승강장', '3번 출구')] },
+      { id: 'C2', risk: 0, why: '지하철 정시 운행 · 날씨 영향이 적어요', segs: [
+        W(3, '홍대입구역 9번 출구', '2호선 승강장'),
+        S('2', '2호선', '외선순환', '홍대입구', '영등포구청', 3, 6, { eta: 5, hw: 3, crowd: 86 }),
+        X(5, '영등포구청', '2호선', '5호선'),
+        S('5', '5호선', '하남검단산행', '영등포구청', '여의도', 3, 6, { wait: 3, hw: 5, crowd: 74, crit: true }),
+        W(3, '여의도역 승강장', '3번 출구')] },
+      { id: 'C3', risk: 2, why: '경의중앙선 배차 18분 · 우천으로 2분 지연', segs: [
+        W(5, '홍대입구역 6번 출구', '경의중앙선 승강장'),
+        S('K', '경의중앙선', '용문행', '홍대입구', '공덕', 2, 5, { eta: 9, hw: 18, late: 2, crowd: 70, crit: true }),
+        X(4, '공덕', '경의중앙선', '5호선'),
+        S('5', '5호선', '방화행', '공덕', '여의도', 3, 6, { wait: 3, hw: 5, crowd: 68 }),
+        W(3, '여의도역 승강장', '3번 출구')] },
+      { id: 'C4', risk: 2, why: '서강대교 정체 · 배차가 4분 밀렸어요', segs: [
+        W(4, '홍대입구역 1번 출구', '홍대입구역 정류장'),
+        B('B', '602번', '여의도 방면', '홍대입구역', '여의도환승센터', 9, 34, { eta: 7, hw: 12, usual: 18, late: 4, crowd: 92, crit: true }),
+        W(4, '여의도환승센터', '여의도역 5번 출구')] },
+    ] },
+];
+
+/* ───── 계산 ───── */
+const LV = ['원활', '서행', '정체'];
+const LV_TONE = ['ok', 'warn', 'bad'];
+const RISK = [
+  { t: '여유', i: 'ShieldCheck', c: 'bg-oksoft text-ok', tc: 'text-ok' },
+  { t: '보통', i: 'Gauge', c: 'bg-warnsoft text-warn', tc: 'text-warn' },
+  { t: '지연 주의', i: 'TriangleAlert', c: 'bg-badsoft text-bad', tc: 'text-bad' },
+];
+const SORTS = [
+  { k: 'time', t: '총 소요 시간순', i: 'Timer', hint: '도보 + 배차 대기 + 이동 시간을 합친 기준' },
+  { k: 'wait', t: '배차 대기 짧은순', i: 'Hourglass', hint: '첫 탑승 대기와 환승 대기를 합친 시간 기준' },
+  { k: 'risk', t: '지연 위험 낮은순', i: 'ShieldCheck', hint: '지연·혼잡 위험이 낮은 순, 같으면 빠른 순' },
+];
+const addMin = (hhmm, m) => { const [h, mm] = hhmm.split(':').map(Number); const t = (h * 60 + mm + m) % 1440; return String(Math.floor(t / 60)).padStart(2, '0') + ':' + String(t % 60).padStart(2, '0'); };
+const norm = v => v.replace(/\s+/g, '').replace(/역$/, '');
+const crowdInfo = c => c >= 90 ? ['매우 혼잡', 'text-bad'] : c >= 75 ? ['혼잡', 'text-warn'] : c >= 50 ? ['보통', 'text-ink'] : ['여유', 'text-ok'];
+
+function prep(r) {
+  let t = 0, first = true;
+  const segs = r.segs.map(s => {
+    if (s.t !== 'ride') { t += s.min; return { ...s }; }
+    const o = { ...s, missedEta: null };
+    if (first && s.eta != null) {
+      let c = s.eta; while (c < t) c += s.hw;            // 걸어가는 동안 떠나는 차는 못 탄다
+      o.wait = c - t; o.catchEta = c; if (c !== s.eta) o.missedEta = s.eta;
+    } else { o.wait = s.wait || 0; o.catchEta = t + o.wait; }
+    first = false; t += o.wait + o.min; return o;
+  });
+  const rides = segs.filter(s => s.t === 'ride');
+  const sum = f => segs.reduce((a, s) => a + f(s), 0);
+  const walk = sum(s => s.t === 'ride' ? 0 : s.min), wait = sum(s => s.t === 'ride' ? s.wait : 0), ride = sum(s => s.t === 'ride' ? s.min : 0);
+  const modes = new Set(rides.map(x => x.mode));
+  const top = rides.reduce((a, x) => x.crowd > a.crowd ? x : a);
+  return { ...r, segs, rides, walk, wait, ride, total: walk + wait + ride, transfers: rides.length - 1,
+    mode: modes.size > 1 ? 'mix' : rides[0].mode, name: rides.map(x => x.name).join(' → '),
+    crowd: top.crowd, crowdBy: top.name, xferWait: rides.slice(1).reduce((a, x) => a + x.wait, 0) };
+}
+function rev(r) {   // 역방향: 같은 시간대 데이터를 거꾸로 재구성
+  const segs = [...r.segs].reverse().map(s => s.t === 'ride'
+    ? { ...s, from: s.to, to: s.from, dir: s.from + ' 방면', eta: undefined }
+    : { ...s, a: s.b, b: s.a });
+  return prep({ ...r, segs });
+}
+function altTag(b, r) {
+  if (r.transfers < b.transfers) return '환승 적은 대안';
+  if (r.risk < b.risk) return '지연 위험 낮은 대안';
+  if (r.mode !== b.mode) return r.mode === 'bus' ? '버스 대안' : r.mode === 'sub' ? '지하철 대안' : '버스+지하철 대안';
+  return '대안 경로';
+}
+function findScn(from, to) {
+  const a = norm(from), b = norm(to);
+  for (const s of SCN) {
+    if (a === norm(s.from) && b === norm(s.to)) return [s, false];
+    if (a === norm(s.to) && b === norm(s.from)) return [s, true];
+  }
+  return null;
+}
+function build(s, reversed) {
+  let routes = s.routes.map(prep);
+  if (reversed) routes = routes.map(rev);
+  routes.sort((a, b) => a.total - b.total || a.risk - b.risk);
+  const best0 = routes[0];
+  routes = routes.map((r, i) => ({ ...r, rank: i + 1, tag: i === 0 ? 'AI 최적 빠른 길' : i === 1 ? altTag(best0, r) : '일반 경로' }));
+  const best = routes[0], second = routes[1];
+  const delay = Math.max(0, ...routes.flatMap(r => r.rides.filter(x => x.usual).map(x => x.min - x.usual)));
+  const other = routes.find(r => best.mode === 'bus' ? r.mode === 'sub' : r.mode === 'bus');
+  const crit = best.rides.find(x => x.crit) || best.rides[0];
+  const missed = best.total + crit.hw, flips = missed > second.total;
+  const lines = [
+    { i: 'CarFront', t: `${s.road.where} 평균 ${s.road.kmh}km/h, ${['소통이 원활해요', '서행 중이에요', '정체 중이에요'][s.road.lv]}. ${s.note.replace('{d}', delay)}` },
+    { i: 'Route', t: `지금은 ‘${best.name}’ 경로가 가장 빠르고, 2순위 ‘${second.name}’보다 ${second.total - best.total}분 앞서요.` },
+    { i: flips ? 'TriangleAlert' : 'ShieldCheck', warn: flips, t: flips
+      ? `${crit.name} 한 대를 놓치면 ${missed}분이 돼 ‘${second.name}’(${second.total}분)이 더 빨라져요.`
+      : `${crit.name} 한 대를 놓쳐도 ${missed}분으로 여전히 가장 빨라요.` },
+  ];
+  const f = best.rides[0];
+  const unit = f.mode === 'sub' ? '열차' : f.line === 'G' ? '광역버스' : '버스';
+  const badges = [];
+  if (s.road.lv > 0 && best.mode === 'sub') badges.push({ i: 'Route', t: '정체 구간 우회' });
+  if (s.road.lv === 0 && best.mode !== 'sub') badges.push({ i: 'Zap', t: '버스전용차로 원활' });
+  badges.push({ i: 'Clock', t: `다음 ${unit} ${f.catchEta}분 뒤 도착` });
+  if (best.transfers === 0) badges.push({ i: 'MoveRight', t: '환승 없이 한 번에' });
+  else {
+    const minX = Math.min(...routes.filter(r => r.transfers > 0).map(r => r.xferWait));
+    badges.push({ i: 'Repeat2', t: best.xferWait <= minX ? `환승 대기 최소화 · ${best.xferWait}분` : `환승 대기 ${best.xferWait}분` });
+  }
+  const seat = best.rides.find(x => x.seats);
+  if (seat) badges.push({ i: 'Armchair', t: `잔여 좌석 ${seat.seats}석` });
+  return { key: s.id + (reversed ? 'r' : '') + Date.now(), s, reversed, from: reversed ? s.to : s.from, to: reversed ? s.from : s.to,
+    depart: s.depart, routes, best, other, lines, badges, maxTotal: Math.max(...routes.map(r => r.total)) };
+}
+function initial() {
+  let saved = null, sort = 'time';
+  try { saved = JSON.parse(localStorage.getItem('fastroute:route') || 'null'); const so = localStorage.getItem('fastroute:sort'); if (SORTS.some(x => x.k === so)) sort = so; } catch (e) {}
+  const m = (saved && saved.from && saved.to && findScn(saved.from, saved.to)) || [SCN[0], false];
+  const res = build(m[0], m[1]);
+  return { res, sort };
+}
+const save = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
+const reduced = () => window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/* ───── 작은 부품 ───── */
+function LineChip({ s }) {
+  const c = LINES[s.line], st = { background: c.c, color: c.t };
+  if (s.mode === 'bus') return (<span className="inline-flex items-center gap-1 h-6 px-2 rounded-md text-[12px] font-bold whitespace-nowrap" style={st}><Ico n="Bus" size={13} />{s.name}<span className="font-medium opacity-90">{c.s}</span></span>);
+  if (/^\d$/.test(s.line)) return (<span className="inline-flex items-center gap-1 whitespace-nowrap text-[13px] font-bold"><span className="grid place-items-center w-6 h-6 rounded-full text-[12px]" style={st}>{s.line}</span>{s.name}</span>);
+  return (<span className="inline-flex items-center h-6 px-2 rounded-full text-[12px] font-bold whitespace-nowrap" style={st}>{s.name}</span>);
+}
+const Tag = ({ c = 'bg-soft text-sub', children }) => <span className={`inline-flex items-center h-6 px-2 rounded-md text-[12px] font-medium whitespace-nowrap ${c}`}>{children}</span>;
+
+function SegBar({ r, max }) {
+  const parts = [];
+  r.segs.forEach((s, i) => {
+    if (s.t !== 'ride') { parts.push({ k: i + 'w', w: s.min, bg: 'var(--walk)' }); return; }
+    const c = LINES[s.line].c;
+    if (s.wait) parts.push({ k: i + 'q', w: s.wait, bg: `repeating-linear-gradient(-45deg, ${c} 0 2px, transparent 2px 5px)`, op: .6 });
+    parts.push({ k: i + 'r', w: s.min, bg: c });
+  });
+  return (
+    <div className="mt-3 h-3 rounded-full bg-soft" title={`${r.total}분`}>
+      <div className="h-full flex gap-[2px] rounded-full overflow-hidden" style={{ width: (r.total / max * 100) + '%' }}>
+        {parts.map(p => <span key={p.k} style={{ flex: `${p.w} 1 0`, background: p.bg, opacity: p.op || 1 }} />)}
+      </div>
+    </div>
+  );
+}
+
+function Node({ icon, iconCls = 'bg-soft text-sub', iconStyle, title, sub, right, rail, last, children }) {
+  return (
+    <li className="relative grid grid-cols-[28px_minmax(0,1fr)_auto] gap-x-3 pb-4 last:pb-0">
+      {!last && <span aria-hidden="true" className="absolute top-[30px] bottom-0" style={rail ? { left: 12, borderLeft: `4px solid ${rail}` } : { left: 13, borderLeft: '2px dashed var(--walk)' }} />}
+      <span className={`relative grid place-items-center w-7 h-7 rounded-full ${iconCls}`} style={iconStyle}><Ico n={icon} size={14} /></span>
+      <div className="pt-[3px]">
+        <div className="text-[14px] font-semibold leading-snug">{title}</div>
+        {sub && <div className="text-[13px] text-sub mt-0.5">{sub}</div>}
+        {children}
+      </div>
+      <div className="pt-[3px] text-[14px] font-bold num whitespace-nowrap">{right}</div>
+    </li>
+  );
+}
+
+function Timeline({ r, res }) {
+  return (
+    <ol className="mx-4 pt-4 pb-4 border-t border-line">
+      <Node icon="CircleDot" iconCls="bg-brand text-white" title={`출발 · ${res.from}`} right={res.depart} />
+      {r.segs.map((s, i) => {
+        if (s.t === 'walk') return <Node key={i} icon="Footprints" title={`${s.a} → ${s.b}`} sub="도보" right={`${s.min}분`} />;
+        if (s.t === 'xfer') return <Node key={i} icon="Repeat2" iconCls="bg-warnsoft text-warn" title={`${s.at}역 환승`} sub={`${s.a} → ${s.b} · 환승 통로 도보`} right={`${s.min}분`} />;
+        const c = LINES[s.line], [cl, cc] = crowdInfo(s.crowd);
+        return (
+          <Node key={i} rail={c.c} icon={s.mode === 'bus' ? 'Bus' : 'TrainFront'} iconCls="" iconStyle={{ background: c.c, color: c.t }}
+            title={<span className="inline-flex flex-wrap items-center gap-1.5"><LineChip s={s} /><span>{s.dir}</span></span>}
+            sub={`${s.from} → ${s.to} · ${s.stops}개 ${s.mode === 'bus' ? '정류장' : '역'} 이동`} right={`${s.min}분`}>
+            <div className="mt-1.5 flex flex-wrap gap-1">
+              <Tag c="bg-brandsoft text-brand">{addMin(res.depart, s.catchEta)} 탑승 · 대기 {s.wait}분</Tag>
+              <Tag>배차 {s.hw}분</Tag>
+              <Tag c={`bg-soft ${cc}`}>혼잡 {s.crowd}% {cl}</Tag>
+              {s.seats && <Tag c="bg-oksoft text-ok">잔여 좌석 {s.seats}석</Tag>}
+              {s.late && <Tag c="bg-warnsoft text-warn">우천 {s.late}분 지연</Tag>}
+              {s.usual && s.min > s.usual && <Tag c="bg-badsoft text-bad">평소 {s.usual}분 → 지금 {s.min}분</Tag>}
+            </div>
+            {s.missedEta != null && <p className="mt-1.5 text-[12px] text-sub">{s.missedEta}분 뒤 오는 차는 걸어가는 동안 떠나서, 그다음 차({s.catchEta}분 뒤)로 계산했어요.</p>}
+            {s.crit && <div className="mt-2 flex gap-1.5 rounded-xl bg-warnsoft text-warn px-2.5 py-2 text-[12px] font-medium"><Ico n="TriangleAlert" size={13} className="mt-[2px] shrink-0" /><span>핵심 연결 구간이에요. 한 대 놓치면 +{s.hw}분, 총 {r.total + s.hw}분이 돼요.</span></div>}
+          </Node>
+        );
+      })}
+      <Node last icon="MapPin" iconCls="bg-bad text-white" title={`도착 · ${res.to}`} right={addMin(res.depart, r.total)} />
+    </ol>
+  );
+}
+
+function RouteCard({ r, res, open, sort, onToggle }) {
+  const f = r.rides[0], R = RISK[r.risk];
+  const [cl, cc] = crowdInfo(r.crowd);
+  const rk = r.rank === 1 ? 'bg-brand text-white' : r.rank === 2 ? 'bg-brandsoft text-brand' : 'bg-soft text-sub';
+  const toggle = () => onToggle(r.id);
+  return (
+    <article data-id={r.id} className={`bg-card rounded-3xl border ${r.rank === 1 ? 'border-brand shadow-[0_10px_30px_-18px_rgba(30,94,255,.7)]' : 'border-line'}`}>
+      <div role="button" tabIndex={0} aria-expanded={open} aria-controls={'d-' + r.id} onClick={toggle}
+        onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } }}
+        className="p-4 cursor-pointer rounded-3xl select-none">
+        <div className="flex items-center justify-between gap-2">
+          <span className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-full text-[12px] font-bold whitespace-nowrap ${rk}`}>{r.rank === 1 && <Ico n="Sparkles" size={13} />}{r.rank}순위 · {r.tag}</span>
+          <span className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-full text-[12px] font-bold whitespace-nowrap ${R.c} ${sort === 'risk' ? 'ring-2 ring-current' : ''}`}><Ico n={R.i} size={13} />{R.t}</span>
+        </div>
+        <div className="mt-3 flex items-end justify-between gap-2">
+          <div className="flex items-baseline flex-wrap gap-x-0.5">
+            <span className="num text-[40px] font-extrabold leading-none">{r.total}</span><span className="text-[17px] font-bold">분</span>
+            <span className="ml-2 text-[13px] text-sub whitespace-nowrap"><b className="text-ink num">{addMin(res.depart, r.total)}</b> 도착 · {r.transfers ? `환승 ${r.transfers}회` : '환승 없음'}</span>
+          </div>
+          <Ico n="ChevronDown" size={20} className={`text-faint shrink-0 transition-transform duration-300 ${open ? 'rotate-180' : ''}`} />
+        </div>
+        <SegBar r={r} max={res.maxTotal} />
+        <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[13px] text-sub">
+          <span className="inline-flex items-center gap-1.5"><Ico n="Footprints" size={14} />도보 <b className="text-ink num">{r.walk}분</b></span>
+          <span className={`inline-flex items-center gap-1.5 ${sort === 'wait' ? 'text-brand' : ''}`}><Ico n="Hourglass" size={14} />대기 <b className={`num ${sort === 'wait' ? 'text-brand' : 'text-ink'}`}>{r.wait}분</b></span>
+          <span className="inline-flex items-center gap-1.5"><Ico n={r.mode === 'bus' ? 'Bus' : 'TrainFront'} size={14} />이동 <b className="text-ink num">{r.ride}분</b></span>
+        </div>
+        <div className="mt-3 flex flex-wrap items-center gap-x-1 gap-y-1.5">
+          {r.rides.map((x, i) => (<React.Fragment key={i}>{i > 0 && <Ico n="ChevronRight" size={14} className="text-faint" />}<LineChip s={x} /></React.Fragment>))}
+        </div>
+        <div className="mt-3 flex items-center gap-3 rounded-2xl bg-soft px-3 py-2.5">
+          <span className="grid place-items-center w-9 h-9 rounded-full bg-brandsoft text-brand shrink-0"><Ico n="Clock" size={18} /></span>
+          <div className="flex-1">
+            <div className="text-[12px] text-sub truncate">다음 배차 · {f.from}{f.mode === 'bus' ? ' 정류장' : '역'} {f.name}</div>
+            <div className="flex items-baseline flex-wrap gap-x-1">
+              <b className="num text-[24px] leading-tight font-extrabold text-brand">{f.catchEta}분</b>
+              <span className="text-[14px] font-semibold">뒤 도착</span>
+              <span className="text-[13px] text-sub whitespace-nowrap">· 배차 {f.hw}분</span>
+            </div>
+          </div>
+          <div className="text-right shrink-0">
+            <div className="text-[12px] text-sub">최대 혼잡</div>
+            <div className={`num text-[17px] font-extrabold leading-tight ${cc}`}>{r.crowd}%</div>
+            <div className={`text-[12px] ${cc}`}>{cl}</div>
+          </div>
+        </div>
+        <p className={`mt-2.5 flex gap-1.5 text-[13px] ${R.tc}`}><Ico n={R.i} size={14} className="mt-[3px] shrink-0" /><span>{r.why}</span></p>
+        {f.missedEta != null && <p className="mt-1 flex gap-1.5 text-[12px] text-sub"><Ico n="Info" size={13} className="mt-[2px] shrink-0" /><span>{f.missedEta}분 뒤 차량은 {f.mode === 'bus' ? '정류장' : '승강장'}까지 {f.catchEta - f.wait}분 걸려 못 타요. 다음 차 기준으로 계산했어요.</span></p>}
+      </div>
+      <div id={'d-' + r.id} className={`acc ${open ? 'on' : ''}`} aria-hidden={!open}><div><Timeline r={r} res={res} /></div></div>
+    </article>
+  );
+}
+
+function Briefing({ res }) {
+  const { s, best, other } = res, lv = s.road.lv, tone = LV_TONE[lv];
+  return (
+    <section className="bg-card rounded-3xl border border-line p-4" aria-label="AI 교통 브리핑">
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="flex items-center gap-1.5 text-[14px] font-bold text-brand"><Ico n="Sparkles" size={16} />AI 교통 브리핑</h2>
+        <span className="flex items-center gap-1 text-[12px] text-sub whitespace-nowrap"><Ico n={s.wx.i} size={14} />{s.wx.t}</span>
+      </div>
+      <div className="mt-3 grid grid-cols-[minmax(0,1fr)_auto] gap-3">
+        <div>
+          <div className="text-[13px] text-sub">가장 빠른 길</div>
+          <div className="flex items-baseline gap-0.5 mt-0.5"><span className="num text-[52px] font-extrabold leading-none">{best.total}</span><span className="text-[20px] font-bold">분</span></div>
+          <div className="mt-2 text-[13px] text-sub"><b className="text-ink num">{addMin(res.depart, best.total)}</b> 도착 예정</div>
+          {other && <div className="text-[13px] text-sub">{other.mode === 'bus' ? '버스만 타는 길' : '지하철로만 가는 길'} 대비 <b className="text-brand num">{other.total - best.total}분</b> 단축</div>}
+        </div>
+        <div className="rounded-2xl bg-soft p-3 w-[124px] flex flex-col">
+          <div className="text-[12px] text-sub flex items-center gap-1"><Ico n="CarFront" size={13} />도로 소통</div>
+          <div className={`mt-1 text-[24px] font-extrabold leading-tight text-${tone}`}>{LV[lv]}</div>
+          <div className="mt-auto pt-2 flex gap-1">{[0, 1, 2].map(k => <span key={k} className={`h-1.5 flex-1 rounded-full ${k <= lv ? 'bg-' + tone : 'bg-line'}`} />)}</div>
+          <div className="mt-1.5 text-[12px] text-sub num">평균 {s.road.kmh}km/h</div>
+        </div>
+      </div>
+      <ul className="mt-4 space-y-2">
+        {res.lines.map((l, i) => (<li key={i} className="flex gap-2 text-[14px] leading-relaxed"><Ico n={l.i} size={16} className={`mt-[3px] shrink-0 ${l.warn ? 'text-warn' : 'text-sub'}`} /><span>{l.t}</span></li>))}
+      </ul>
+      <div className="mt-3 flex flex-wrap gap-1.5">{s.vars.map(v => <span key={v} className="px-2 py-1 rounded-lg bg-soft text-[12px] text-sub">#{v}</span>)}</div>
+      <div className="mt-4 pt-3 border-t border-line">
+        <div className="text-[12px] font-semibold text-sub">이 경로를 추천한 이유</div>
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          {res.badges.map(b => (<span key={b.t} className="inline-flex items-center gap-1 h-8 px-2.5 rounded-full bg-brandsoft text-brand text-[13px] font-bold whitespace-nowrap"><Ico n={b.i} size={14} />{b.t}</span>))}
+        </div>
+      </div>
+      {res.reversed && <p className="mt-3 text-[12px] text-sub">역방향은 같은 시간대 데이터를 거꾸로 재구성한 시뮬레이션이에요.</p>}
+    </section>
+  );
+}
+
+const STEPS = ['도로 소통 정보 수집', '실시간 배차·도착 정보 조회', '환승 대기 시간 계산', '빠른 순으로 정렬'];
+function Loading({ step, q }) {
+  return (
+    <section aria-live="polite" className="bg-card rounded-3xl border border-line p-5">
+      <div className="flex items-center gap-2 text-[15px] font-bold"><Ico n="LoaderCircle" size={18} className="animate-spin text-brand" />{q.from} → {q.to} 분석 중</div>
+      <div className="mt-3 h-1.5 rounded-full bg-soft overflow-hidden"><div className="h-full bg-brand rounded-full transition-[width] duration-300" style={{ width: `${step / STEPS.length * 100}%` }} /></div>
+      <ul className="mt-4 space-y-2.5">
+        {STEPS.map((t, i) => (<li key={t} className={`flex items-center gap-2 text-[14px] ${i < step ? 'text-ink' : 'text-faint'}`}><Ico n={i < step ? 'CircleCheck' : 'Circle'} size={16} className={i < step ? 'text-brand' : ''} />{t}</li>))}
+      </ul>
+      <div className="mt-5 space-y-2"><div className="h-20 rounded-2xl bg-soft animate-pulse" /><div className="h-20 rounded-2xl bg-soft animate-pulse" /></div>
+    </section>
+  );
+}
+
+/* ───── 앱 ───── */
+function App() {
+  const [init] = useState(initial);
+  const [from, setFrom] = useState(init.res.from);
+  const [to, setTo] = useState(init.res.to);
+  const [res, setRes] = useState(init.res);
+  const [phase, setPhase] = useState('done');
+  const [step, setStep] = useState(0);
+  const [q, setQ] = useState({ from: '', to: '' });
+  const [err, setErr] = useState('');
+  const [sort, setSort] = useState(init.sort);
+  const [open, setOpen] = useState(init.res.best.id);
+  const [spin, setSpin] = useState(false);
+  const timers = useRef([]), mainRef = useRef(null), listRef = useRef(null), snap = useRef(null);
+
+  useEffect(() => { window.__mounted = true; return () => timers.current.forEach(clearTimeout); }, []);
+
+  const active = useMemo(() => { const m = findScn(from, to); return m ? m[0].id : null; }, [from, to]);
+  const dirty = phase === 'done' && (norm(from) !== norm(res.from) || norm(to) !== norm(res.to));
+
+  const sorted = useMemo(() => {
+    const key = { time: r => [r.total, 0], wait: r => [r.wait, r.total], risk: r => [r.risk, r.total] }[sort];
+    return [...res.routes].sort((x, y) => { const a = key(x), b = key(y); return a[0] - b[0] || a[1] - b[1]; });
+  }, [res, sort]);
+
+  function analyze(fv = from, tv = to) {
+    const a = fv.trim(), b = tv.trim();
+    if (!a || !b) { setErr('출발지와 도착지를 모두 입력해 주세요.'); return; }
+    if (norm(a) === norm(b)) { setErr('출발지와 도착지가 같아요. 다른 장소를 입력해 주세요.'); return; }
+    setErr('');
+    timers.current.forEach(clearTimeout); timers.current = [];
+    const m = findScn(a, b), dt = reduced() ? 60 : 240;
+    setQ({ from: a, to: b }); setPhase('loading'); setStep(0);
+    const el = mainRef.current;
+    if (el && el.getBoundingClientRect().top > window.innerHeight * 0.75) el.scrollIntoView({ behavior: reduced() ? 'auto' : 'smooth', block: 'start' });
+    STEPS.forEach((_, k) => timers.current.push(setTimeout(() => setStep(k + 1), dt * (k + 1))));
+    timers.current.push(setTimeout(() => {
+      if (m) { const r = build(m[0], m[1]); setRes(r); setOpen(r.best.id); setPhase('done'); save('fastroute:route', JSON.stringify({ from: r.from, to: r.to })); }
+      else setPhase('nomatch');
+    }, dt * (STEPS.length + 1)));
+  }
+  function pick(s) { setFrom(s.from); setTo(s.to); setErr(''); }
+  function swap() { setFrom(to); setTo(from); setSpin(v => !v); setErr(''); }
+  function changeSort(k) {
+    if (k === sort) return;
+    const el = listRef.current;
+    if (el) { snap.current = {}; [...el.children].forEach(c => { snap.current[c.dataset.id] = c.getBoundingClientRect().top; }); }
+    setSort(k); save('fastroute:sort', k);
+  }
+  useLayoutEffect(() => {   // 정렬이 바뀌면 카드가 제자리로 미끄러져 들어간다 (FLIP)
+    const el = listRef.current, prev = snap.current; snap.current = null;
+    if (!el || !prev || reduced()) return;
+    [...el.children].forEach(c => {
+      const d = prev[c.dataset.id] - c.getBoundingClientRect().top;
+      if (d && c.animate) c.animate([{ transform: `translateY(${d}px)` }, { transform: 'translateY(0)' }], { duration: 380, easing: 'cubic-bezier(.2,.8,.2,1)' });
+    });
+  }, [sort]);
+
+  const sortHint = SORTS.find(x => x.k === sort).hint;
+
+  return (
+    <div className="min-h-screen flex justify-center gap-14 lg:px-10">
+      <aside className="hidden lg:block w-[360px] pt-20 pb-10 text-white sticky top-0 self-start">
+        <p className="flex items-center gap-2 text-white/70 text-[14px]"><Ico n="Smartphone" size={16} />모바일 웹앱 프로토타입</p>
+        <p className="mt-3 text-[40px] font-extrabold leading-[1.1] tracking-[-0.02em]" style={{ textWrap: 'balance' }}>지금 출발하면 어느 길이 제일 빠를까</p>
+        <p className="mt-4 text-[16px] text-white/75 leading-relaxed">도로 소통, 다음 배차까지 남은 시간, 환승 대기를 한 번에 합쳐 경로를 고르고, 왜 그 길인지 브리핑으로 알려줘요.</p>
+        <ul className="mt-8 space-y-4">
+          {SCN.map(s => (
+            <li key={s.id} className="flex gap-3">
+              <span className="grid place-items-center w-9 h-9 rounded-xl bg-white/10 shrink-0"><Ico n={s.icon} size={18} /></span>
+              <div><b className="text-[15px]">시나리오 {s.id} · {s.from} → {s.to}</b><div className="text-[14px] text-white/60">{s.blurb}</div></div>
+            </li>
+          ))}
+        </ul>
+        <p className="mt-8 text-[13px] text-white/50 leading-relaxed">실서비스 연동 대상: 서울시 TOPIS 도로 소통, 서울·경기 버스 도착 정보, 지하철 실시간 도착 정보</p>
+      </aside>
+
+      <div className="w-full max-w-[440px] self-start bg-ground overflow-clip min-h-screen min-[480px]:min-h-0 min-[480px]:my-6 min-[480px]:rounded-[28px] min-[480px]:shadow-[0_30px_80px_-20px_rgba(0,0,0,.6)]">
+        <header className="bg-navy text-white px-4 pt-4 pb-5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="grid place-items-center w-8 h-8 rounded-xl bg-[#1E5EFF]"><Ico n="Navigation" size={16} /></span>
+              <h1 className="text-[18px] font-extrabold tracking-[-0.02em]">빠른길</h1>
+              <span className="text-[12px] px-2 py-0.5 rounded-full bg-white/10 text-white/80">수도권</span>
+            </div>
+            <span className="flex items-center gap-1 text-[13px] text-white/70 whitespace-nowrap"><Ico n="Clock" size={14} />{res.s.day} {res.depart} 기준</span>
+          </div>
+
+          <form className="mt-4" onSubmit={e => { e.preventDefault(); analyze(); }}>
+            <div className="relative rounded-2xl bg-card text-ink p-1.5 pr-14 shadow-lg">
+              <label className="flex items-center gap-3 h-12 px-2.5 rounded-xl focus-within:bg-soft">
+                <span className="w-2.5 h-2.5 rounded-full bg-brand ring-4 ring-brandsoft shrink-0" />
+                <span className="text-[12px] text-sub w-11 shrink-0">내 위치</span>
+                <input id="from" list="stations" value={from} onChange={e => setFrom(e.target.value)} placeholder="출발지 입력" autoComplete="off" className="flex-1 bg-transparent outline-none text-[16px] font-semibold placeholder:text-faint placeholder:font-normal" />
+                {from && <button type="button" aria-label="출발지 지우기" onClick={() => setFrom('')} className="grid place-items-center w-8 h-8 -mr-1 text-faint hover:text-ink"><Ico n="CircleX" size={16} /></button>}
+              </label>
+              <div className="h-px bg-line mx-2.5" />
+              <label className="flex items-center gap-3 h-12 px-2.5 rounded-xl focus-within:bg-soft">
+                <span className="w-2.5 h-2.5 rounded-full bg-bad ring-4 ring-badsoft shrink-0" />
+                <span className="text-[12px] text-sub w-11 shrink-0">도착</span>
+                <input id="to" list="stations" value={to} onChange={e => setTo(e.target.value)} placeholder="도착 장소 입력" autoComplete="off" className="flex-1 bg-transparent outline-none text-[16px] font-semibold placeholder:text-faint placeholder:font-normal" />
+                {to && <button type="button" aria-label="도착 장소 지우기" onClick={() => setTo('')} className="grid place-items-center w-8 h-8 -mr-1 text-faint hover:text-ink"><Ico n="CircleX" size={16} /></button>}
+              </label>
+              <button type="button" onClick={swap} aria-label="출발지와 도착지 바꾸기" className="absolute right-2 top-1/2 -translate-y-1/2 grid place-items-center w-11 h-11 rounded-full border border-line bg-card text-sub hover:text-brand hover:border-brand">
+                <span className={`transition-transform duration-300 ${spin ? 'rotate-180' : ''}`}><Ico n="ArrowUpDown" size={18} /></span>
+              </button>
+              <datalist id="stations">{[...new Set(SCN.flatMap(s => [s.from, s.to]))].map(v => <option key={v} value={v} />)}</datalist>
+            </div>
+
+            <div className="mt-4 flex items-center gap-1.5 text-[12px] text-white/70"><Ico n="FlaskConical" size={13} />포트폴리오 시연용 빠른 테스트</div>
+            <div className="mt-2 grid grid-cols-3 gap-2">
+              {SCN.map(s => {
+                const on = active === s.id;
+                return (
+                  <button type="button" key={s.id} onClick={() => pick(s)} aria-pressed={on}
+                    className={`text-left rounded-2xl px-2.5 py-2 border transition-colors ${on ? 'bg-white text-[#0B1B3F] border-white' : 'border-white/20 text-white hover:bg-white/10'}`}>
+                    <span className={`flex items-center gap-1 text-[12px] font-semibold ${on ? 'text-[#1E5EFF]' : 'text-white/70'}`}><Ico n={s.icon} size={13} />시나리오 {s.id}</span>
+                    <span className="block text-[13px] font-bold leading-snug mt-0.5">{s.from.replace(/역$/, '')} → {s.to.replace(/역$/, '')}</span>
+                    <span className={`block text-[12px] truncate ${on ? 'text-[#5B6677]' : 'text-white/60'}`}>{s.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <button type="submit" disabled={phase === 'loading'} className="mt-3 w-full h-[52px] rounded-2xl bg-[#1E5EFF] hover:bg-[#1450E6] text-white text-[16px] font-bold flex items-center justify-center gap-2 shadow-[0_10px_24px_-10px_rgba(30,94,255,.9)] active:scale-[.99] disabled:opacity-80 transition">
+              {phase === 'loading' ? <><Ico n="LoaderCircle" size={18} className="animate-spin" />분석 중…</> : <><Ico n="Sparkles" size={18} />빠른 길 분석하기</>}
+            </button>
+            {err && <p role="alert" className="mt-2 flex items-center gap-1.5 text-[13px] text-[#FFC2C2]"><Ico n="CircleAlert" size={14} />{err}</p>}
+          </form>
+        </header>
+
+        <main ref={mainRef} className="px-4 pt-4 pb-8 space-y-3 scroll-mt-2">
+          {phase === 'loading' && <Loading step={step} q={q} />}
+
+          {phase === 'nomatch' && (
+            <section className="bg-card rounded-3xl border border-line p-6 text-center fade-up">
+              <span className="mx-auto grid place-items-center w-12 h-12 rounded-full bg-soft text-sub"><Ico n="MapPinOff" size={22} /></span>
+              <h2 className="mt-3 text-[17px] font-bold" style={{ textWrap: 'balance' }}>‘{q.from} → {q.to}’ 구간은 아직 데이터가 없어요</h2>
+              <p className="mt-1.5 text-[14px] text-sub">외부 API 연동 전 프로토타입이라 아래 세 구간(반대 방향 포함)만 분석할 수 있어요.</p>
+              <div className="mt-4 grid gap-2">
+                {SCN.map(s => <button key={s.id} type="button" onClick={() => { pick(s); analyze(s.from, s.to); }} className="h-11 rounded-xl border border-line text-[14px] font-semibold hover:border-brand hover:text-brand">시나리오 {s.id} · {s.from} → {s.to}</button>)}
+              </div>
+            </section>
+          )}
+
+          {phase === 'done' && (
+            <div key={res.key} className="space-y-3 fade-up">
+              <div className="flex items-center justify-between gap-2 text-[13px]">
+                <div className="flex items-center gap-1.5 font-semibold min-w-0"><Ico n="MapPin" size={14} className="text-brand shrink-0" /><span className="truncate">{res.from} → {res.to}</span>
+                  {res.reversed && <span className="shrink-0 px-1.5 py-0.5 rounded-md bg-brandsoft text-brand text-[12px]">역방향</span>}</div>
+                <span className="text-sub whitespace-nowrap">{res.s.day}요일 {res.depart} 출발</span>
+              </div>
+              {dirty && <div className="flex items-center gap-2 rounded-xl bg-brandsoft text-brand text-[13px] px-3 py-2"><Ico n="Info" size={14} className="shrink-0" />입력한 구간이 바뀌었어요. ‘빠른 길 분석하기’를 누르면 반영돼요.</div>}
+
+              <Briefing res={res} />
+
+              <div className="flex items-end justify-between gap-2 pt-3">
+                <h2 className="text-[18px] font-bold">추천 경로 <span className="text-brand num">{res.routes.length}</span></h2>
+                <span className="text-[12px] text-sub">카드를 누르면 구간이 펼쳐져요</span>
+              </div>
+              <div className="sticky top-0 z-10 -mx-4 px-4 py-2 bg-ground">
+                <div role="tablist" aria-label="정렬 기준" className="grid grid-cols-3 gap-1 p-1 rounded-2xl bg-card border border-line">
+                  {SORTS.map(o => (
+                    <button key={o.k} role="tab" type="button" aria-selected={sort === o.k} onClick={() => changeSort(o.k)}
+                      className={`min-h-[44px] px-1 rounded-xl text-[13px] font-semibold leading-tight flex items-center justify-center gap-1 transition-colors ${sort === o.k ? 'bg-ink text-card' : 'text-sub hover:text-ink'}`}>
+                      <span className="hidden min-[400px]:inline"><Ico n={o.i} size={14} /></span>{o.t}
+                    </button>
+                  ))}
+                </div>
+                <p className="mt-1.5 px-1 text-[12px] text-sub">{sortHint}</p>
+              </div>
+
+              <div ref={listRef} className="space-y-3">
+                {sorted.map(r => <RouteCard key={r.id} r={r} res={res} sort={sort} open={open === r.id} onToggle={id => setOpen(o => o === id ? null : id)} />)}
+              </div>
+
+              <footer className="pt-3 text-[12px] leading-relaxed text-sub space-y-1">
+                <p>노선 번호·배차·혼잡도는 시연용 샘플 데이터라 실제 운행 정보와 다를 수 있어요.</p>
+                <p className="lg:hidden">실서비스 연동 대상: 서울시 TOPIS 도로 소통, 서울·경기 버스 도착 정보, 지하철 실시간 도착 정보</p>
+              </footer>
+            </div>
+          )}
+        </main>
+      </div>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>

@@ -1,0 +1,1607 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>빠른길 수도권 길찾기</title>
+<meta name="claude:search" content="수도권 전철·버스 길찾기 웹앱. 역 이름을 검색하거나 지도에서 아무 지점이나 눌러 출발과 도착을 정하면 지하철과 서울·경기·인천 시내버스, 걷는 시간, 배차 대기, 환승 시간까지 더한 경로를 빠른 순으로 보여 준다. 빠른길·지하철·버스·버스+지하철 탭으로 나눠 보고, 1~8호선은 서울교통공사 시간대별 열차 혼잡도(여유·보통·주의·혼잡)를 함께 보여 준다. 역 출구나 정류장 화면에 띄우는 어두운 전광판 모드도 있어 주요 목적지까지 가장 빠른 길, 방향별 열차 혼잡도, 근처 버스를 번갈아 보여 준다. 지도에는 서울 도로 소통(원활·서행·정체)을 TOPIS 시간대별 평균 속도로 색칠한다. 공공데이터로 계산하고 로컬 서버에 인증키가 있으면 실시간 도착 정보를 반영한다. 흰 패널과 실제 노선색 지도로 된 카카오맵, 네이버지도 길찾기 같은 화면이다.">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/spoqa-han-sans@3.3.0/css/SpoqaHanSansNeo.css">
+<script src="https://cdn.tailwindcss.com/3.4.16"></script>
+<script>
+tailwind.config = { theme: { extend: {
+  colors: { ground: 'var(--bg)', panel: 'var(--panel)', ink: 'var(--ink)', sub: 'var(--sub)', faint: 'var(--faint)', line: 'var(--line)', soft: 'var(--soft)', acc: 'var(--acc)', red: 'var(--red)', green: 'var(--green)', amber: 'var(--amber)' },
+  fontFamily: { sans: ['"Spoqa Han Sans Neo"', '"Apple SD Gothic Neo"', '"Malgun Gothic"', 'system-ui', 'sans-serif'] },
+  fontWeight: { semibold: '500' }
+} } };
+</script>
+<style>
+/* 말투: 지도 앱 화면 문구처럼 짧게. 명사형·합니다체, 설명 각주는 맨 아래 한 곳에만
+   색: 화면 틀은 무채색(흰 종이 + 검정 글자)만. 색은 노선색·혼잡도·소통 같은 정보에만 쓴다.
+       강조는 정류장 안내기·출구 번호판의 호박색(#FFB000) 하나, 검정 글자를 얹어서만 쓴다.
+   글꼴: Spoqa Han Sans Neo 400·500·700 (600 없음 → semibold를 500으로). 본문 14px 이상
+   배치: 노트북은 왼쪽 400px 패널 + 오른쪽 지도, 휴대폰은 위 지도 · 아래 목록 */
+:root{color-scheme:light dark;
+  --bg:light-dark(#EBEBEB,#111111);--panel:light-dark(#FFFFFF,#1C1C1C);--ink:light-dark(#1A1A1A,#F2F2F2);
+  --sub:light-dark(#4A4A4A,#C4C4C4);--faint:light-dark(#6E6E6E,#979797);--line:light-dark(#E2E2E2,#363636);
+  --soft:light-dark(#F2F2F2,#282828);--acc:#FFB000;
+  --red:light-dark(#E2231A,#FF5A50);--green:light-dark(#0B8043,#4ADE80);--amber:light-dark(#A65A00,#FBBF24);
+  --map:light-dark(#EEEEEE,#181818);--mapdot:light-dark(#FFFFFF,#262626)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%}
+body{background:var(--bg);color:var(--ink);overflow-x:clip;-webkit-font-smoothing:antialiased;word-break:keep-all;overflow-wrap:break-word}
+.num{font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+.app{display:grid;grid-template-columns:minmax(0,1fr)}
+.mapwrap{position:relative;height:44vh;min-height:260px;background:var(--map);order:-1;touch-action:none;overflow:hidden}
+.panel{background:var(--panel)}
+@media (min-width:960px){
+  html,body{overflow:hidden}
+  .app{grid-template-columns:400px minmax(0,1fr);height:100vh}
+  .mapwrap{height:100vh;order:0}
+  .panel{height:100vh;overflow-y:auto;border-right:1px solid var(--line)}
+}
+.mapwrap svg{display:block;width:100%;height:100%;cursor:grab;user-select:none}
+.mapwrap svg.drag{cursor:grabbing}
+.lbl{paint-order:stroke;stroke:var(--map);stroke-linejoin:round;fill:var(--ink);font-weight:700}
+.noscroll{scrollbar-width:none}
+.noscroll::-webkit-scrollbar{display:none}
+.acc{display:grid;grid-template-rows:0fr;transition:grid-template-rows .25s ease}
+.acc.on{grid-template-rows:1fr}
+.acc>div{overflow:hidden}
+:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+/* 항목 사이 세로 구분선 (환승 2회 | 도보 6분 | 대기 15분) */
+.meta>*+*::before{content:'';display:inline-block;width:1px;height:.8em;background:light-dark(#CCCCCC,#4A4A4A);margin:0 .55em;vertical-align:-.05em}
+details>summary{list-style:none}
+details>summary::-webkit-details-marker{display:none}
+details>summary .chev{transition:transform .15s}
+details[open]>summary .chev{transform:rotate(180deg)}
+/* 전광판: 화면 비율에 맞춰 글자 단위(--u)를 정한다. 가로형 1920×1080에서 --u ≈ 19px */
+.board{position:fixed;inset:0;z-index:40;background:#000;color:#F5F5F5;color-scheme:dark;container-type:size;container-name:board;overflow:hidden;-webkit-font-smoothing:antialiased}
+.board .bin{--u:min(1cqw,1.8cqh)}
+.bgrid{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr)}
+@container board (max-aspect-ratio: 1/1){.board .bin{--u:min(1.6cqw,.9cqh)}.bgrid{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);align-content:start}}
+.bbtn{height:40px;padding:0 14px;border-radius:8px;background:rgba(30,30,30,.92);border:1px solid #3A3A3A;color:#F5F5F5;font-size:14px;font-weight:600;display:inline-flex;align-items:center;gap:6px}
+.bbtn:hover{border-color:#FFB000}
+.splash{min-height:100vh;display:grid;place-items:center;color:var(--sub);font:600 15px/1.5 system-ui,sans-serif}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div id="root"><div class="splash" id="splash">수도권 노선도 불러오는 중…</div></div>
+<script>window.__NET__ = /*__NET__*/null;</script>
+<script type="application/json" id="bus-json">/*__BUS__*/</script>
+<script type="application/json" id="traffic-json">/*__TRAFFIC__*/</script>
+<script type="application/json" id="cong-json">/*__CONG__*/</script>
+<script>setTimeout(function(){if(!window.__mounted){var s=document.getElementById('splash');if(s)s.textContent='화면을 불러오지 못했습니다. 네트워크 연결을 확인하고 새로고침하세요.';}},12000);</script>
+<script src="https://unpkg.com/react@18.3.1/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone@7.26.4/babel.min.js"></script>
+<script type="text/babel" data-presets="react">
+const { useState, useEffect, useMemo, useRef, useCallback } = React;
+// 아이콘: 지도 앱에서 쓰는 꽉 찬 모양으로 직접 그린 것 (f = 면, s = 선)
+const ICONS = {
+  swap: { f: 'M7 3 2.8 7.6H6V15h2V7.6h3.2L7 3zm10 18 4.2-4.6H18V9h-2v7.4h-3.2L17 21z' },
+  locate: { f: 'M12 8.2a3.8 3.8 0 1 0 0 7.6 3.8 3.8 0 0 0 0-7.6zm8.94 2.8A9 9 0 0 0 13 3.06V1h-2v2.06A9 9 0 0 0 3.06 11H1v2h2.06A9 9 0 0 0 11 20.94V23h2v-2.06A9 9 0 0 0 20.94 13H23v-2h-2.06zM12 19a7 7 0 1 1 0-14 7 7 0 0 1 0 14z' },
+  pin: { f: 'M12 2a7 7 0 0 0-7 7c0 5.25 7 13 7 13s7-7.75 7-13a7 7 0 0 0-7-7zm0 9.6a2.6 2.6 0 1 1 0-5.2 2.6 2.6 0 0 1 0 5.2z' },
+  clock: { f: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16zm1-13h-2v6.2l5.2 3.1 1-1.7-4.2-2.5V7z' },
+  train: { f: 'M12 2C7.6 2 4 2.6 4 6.2v9.3A3.5 3.5 0 0 0 7.5 19L6 20.5v.5h2.3l2-2h3.4l2 2H18v-.5L16.5 19a3.5 3.5 0 0 0 3.5-3.5V6.2C20 2.6 16.4 2 12 2zM7.5 17.2a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zM11 11H6V6.4h5V11zm2 0V6.4h5V11h-5zm3.5 6.2a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3z' },
+  bus: { f: 'M4 16c0 .9.4 1.7 1 2.2V20c0 .6.4 1 1 1h1c.6 0 1-.4 1-1v-1h8v1c0 .6.4 1 1 1h1c.6 0 1-.4 1-1v-1.8c.6-.5 1-1.3 1-2.2V6c0-3.5-3.6-4-8-4S4 2.5 4 6v10zm3.5 1a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm9 0a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zM18 11H6V6h12v5z' },
+  walk: { f: 'M13.5 5.5a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM9.8 8.9 7 22h2.1l1.8-8 2.1 2v6h2v-7.5l-2.1-2 .6-3A7.3 7.3 0 0 0 19 13v-2a5 5 0 0 1-4.3-2.4l-1-1.6c-.4-.6-1-1-1.7-1-.3 0-.5.1-.8.1L6 8.3V13h2V9.6l1.8-.7' },
+  xfer: { f: 'M16 3.5 21 8l-5 4.5V9.2H8V6.8h8V3.5zM8 11.5V14.8h8v2.4H8v3.3L3 16l5-4.5z' },
+  plus: { s: 'M12 5v14M5 12h14' },
+  minus: { s: 'M5 12h14' },
+  fit: { s: 'M4 9V5.5A1.5 1.5 0 0 1 5.5 4H9m6 0h3.5A1.5 1.5 0 0 1 20 5.5V9m0 6v3.5a1.5 1.5 0 0 1-1.5 1.5H15m-6 0H5.5A1.5 1.5 0 0 1 4 18.5V15' },
+  close: { s: 'M6 6l12 12M18 6 6 18' },
+  right: { s: 'M9.5 6l6 6-6 6' },
+  down: { s: 'M6 9.5l6 6 6-6' },
+};
+function Ico({ n, size = 16, className = '' }) {
+  const g = ICONS[n] || {};
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" className={`shrink-0 ${className}`} aria-hidden="true">
+      {g.f && <path d={g.f} fill="currentColor" />}
+      {g.s && <path d={g.s} fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />}
+    </svg>
+  );
+}
+
+/* ───────── 노선망 ───────── */
+const NET = window.__NET__;
+const N = NET.stations.length;
+const norm = s => s.replace(/\(.*?\)/g, '').replace(/\s+/g, '').replace(/역$/, '');
+const ST = NET.stations.map(([name, lat, lng, lines, fixed], i) => ({ i, name, lat, lng, lines, fixed: !!fixed, key: norm(name) }));
+const LINE = {}; NET.lines.forEach(l => { LINE[l.id] = l; });
+const DUP = new Set(ST.filter((s, i) => ST.findIndex(t => t.name === s.name) !== i).map(s => s.name));
+const stName = c => ST[c].name + '역' + (DUP.has(ST[c].name) ? `(${LINE[ST[c].lines[0]].name})` : '');
+
+const WALK_MPM = 72;   // 분속 72m = 1.2m/s (서울교통공사 환승시간 산정 보행속도)
+const DETOUR = 1.3;    // 직선거리 대비 실제 보행거리
+const ACCESS = 1.5, EGRESS = 1.5, XFER_DEFAULT = 3.5;
+const rad = d => d * Math.PI / 180;
+const distM = (a, b, c, d) => { const dLat = rad(c - a), dLng = rad(d - b); const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a)) * Math.cos(rad(c)) * Math.sin(dLng / 2) ** 2; return 2 * 6371000 * Math.asin(Math.sqrt(h)); };
+
+const SEQ = NET.seqs.map((q, si) => { const loop = q.st[0] === q.st[q.st.length - 1]; return { ...q, si, loop, sts: loop ? q.st.slice(0, -1) : q.st.slice() }; });
+const THRU = NET.through.map(([a, b]) => [SEQ.findIndex(q => q.id === a), SEQ.findIndex(q => q.id === b)]);
+// 방향이 있는 승강장 노드: (구간, 위치, 방향)
+const PD = [], PDX = {};
+SEQ.forEach(q => q.sts.forEach((c, pos) => [1, -1].forEach(dir => { if (q.oneway && dir < 0) return; PDX[`${q.si}|${pos}|${dir}`] = PD.length; PD.push({ c, s: q.si, pos, dir }); })));
+const PL0 = 2 * N, O_NODE = PL0 + PD.length, D_NODE = O_NODE + 1, TOT = D_NODE + 1;
+const platsAt = Array.from({ length: N }, () => []); PD.forEach((p, i) => platsAt[p.c].push(i));
+
+function bandOf(min) {
+  const m = ((min % 1440) + 1440) % 1440;
+  if (m >= 60 && m < 330) return 'off';
+  if (m >= 1380 || m < 60 || m < 360) return 'late';
+  if ((m >= 420 && m < 540) || (m >= 1080 && m < 1200)) return 'rh';
+  return 'nh';
+}
+const hwOf = (q, band) => band === 'rh' ? q.hw[0] : band === 'late' ? q.hw[1] * 1.5 : q.hw[1];
+
+const GCACHE = {};
+function baseGraph(band) {
+  if (GCACHE[band]) return GCACHE[band];
+  const g = Array.from({ length: TOT }, () => []);
+  const add = (a, b, t, k, x) => g[a].push({ from: a, to: b, t, k, x });
+  const pn = (s, pos, dir) => PDX[`${s}|${pos}|${dir}`];
+  SEQ.forEach(q => {
+    const n = q.sts.length, segs = q.loop ? n : n - 1;
+    for (let k = 0; k < segs; k++) {
+      const k2 = (k + 1) % n;
+      add(PL0 + pn(q.si, k, 1), PL0 + pn(q.si, k2, 1), q.t[k], 'ride', { s: q.si, off: q.off[k] });
+      if (!q.oneway) add(PL0 + pn(q.si, k2, -1), PL0 + pn(q.si, k, -1), q.t[k], 'ride', { s: q.si, off: q.off[k] });
+    }
+  });
+  PD.forEach((p, i) => {
+    const q = SEQ[p.s], hw = hwOf(q, band), w = hw / 2;
+    add(p.c, PL0 + i, ACCESS + w, 'board', { w, hw, s: p.s });
+    add(PL0 + i, N + p.c, EGRESS, 'alight', {});
+  });
+  // 같은 역 안 환승
+  platsAt.forEach((list, c) => {
+    for (const a of list) for (const b of list) {
+      const A = PD[a], Bp = PD[b];
+      if (A.s === Bp.s) continue;
+      const qa = SEQ[A.s], qb = SEQ[Bp.s], hw = hwOf(qb, band), w = hw / 2;
+      if (qa.line === qb.line) add(PL0 + a, PL0 + b, 1 + w, 'xfer', { walk: 1, m: null, off: 0, w, hw, s: qb.si, same: true });
+      else {
+        const tr = NET.transfers[`${c}|${qa.line}|${qb.line}`] || NET.transfers[`${c}|${qb.line}|${qa.line}`];
+        const walk = tr ? tr[0] : XFER_DEFAULT;
+        add(PL0 + a, PL0 + b, walk + w, 'xfer', { walk, m: tr ? tr[1] : null, off: tr ? 1 : 0, w, hw, s: qb.si });
+      }
+    }
+  });
+  // 직통 운행 (갈아타지 않고 이어지는 구간)
+  THRU.forEach(([ai, bi]) => {
+    const A = SEQ[ai], B = SEQ[bi];
+    const J = A.sts.find(c => B.sts.includes(c)); if (J == null) return;
+    const pa = A.sts.indexOf(J), pb = B.sts.indexOf(J);
+    // A의 끝이나 중간(병점·강동 같은 분기역)에서 B로 이어지면 A는 정방향으로 들어온다
+    const dA = A.loop ? 1 : (pa === 0 ? -1 : 1), dB = B.loop ? 1 : (pb === 0 ? 1 : -1);
+    const f1 = pn(ai, pa, dA), t1 = pn(bi, pb, dB), f2 = pn(bi, pb, B.oneway ? 1 : -dB), t2 = pn(ai, pa, A.oneway ? 1 : -dA);
+    if (f1 != null && t1 != null) add(PL0 + f1, PL0 + t1, 0, 'cont', { s: bi });
+    if (f2 != null && t2 != null) add(PL0 + f2, PL0 + t2, 0, 'cont', { s: ai });
+  });
+  NET.walks.forEach(([a, b, m]) => { const mm = m * DETOUR, t = mm / WALK_MPM; add(N + a, b, t, 'walk', { m: mm }); add(N + b, a, t, 'walk', { m: mm }); });
+  return GCACHE[band] = g;
+}
+
+/* ───────── 버스 (서울·경기·인천 시내버스) ───────── */
+const BUS = JSON.parse(document.getElementById('bus-json').textContent);
+const TRF = JSON.parse(document.getElementById('traffic-json').textContent);
+const BTYPE = {
+  trunk: { t: '간선', c: '#3D5BAB' }, branch: { t: '지선', c: '#4FA22A' }, express: { t: '광역', c: '#E60012' },
+  circle: { t: '순환', c: '#F2B70A', ink: '#1A1A1A' }, night: { t: '심야', c: '#22356B' }, custom: { t: '맞춤', c: '#0E8C86' },
+  village: { t: '마을', c: '#8DC63F', ink: '#1A1A1A' }, airport: { t: '공항', c: '#0091D5' }, general: { t: '일반', c: '#2E9E47' },
+};
+const RG_TXT = ['서울', '경기', '인천'];
+const NS = BUS.stopName.length;
+const SLAT = new Float64Array(NS), SLNG = new Float64Array(NS);
+{ let la = 0, ln = 0; for (let i = 0; i < NS; i++) { la += BUS.stopCoord[2 * i]; ln += BUS.stopCoord[2 * i + 1]; SLAT[i] = la / 1e5; SLNG[i] = ln / 1e5; } }
+const stopNm = s => BUS.names[BUS.stopName[s]];
+// 구간별 도로 링크 번호는 두 글자(코드 35~126, 역슬래시 제외)로 들어 있다
+const AL = new Int16Array(128).fill(-1); let ALN = 0; for (let c = 35; c <= 126; c++) if (c !== 92) AL[c] = ALN++;
+const BR = []; let NRS = 0;
+BUS.routes.forEach(([name, ti, rg, hwR, hwN, hwSrc, first, last, d, lk], i) => { BR.push({ i, name, type: BUS.types[ti], rg, hw: [hwR, hwN], hwSrc, first, last, off: NRS, len: d.length, d, lk }); NRS += d.length; });
+const RS_STOP = new Int32Array(NRS), RS_ROUTE = new Int32Array(NRS), SEG_M = new Float32Array(NRS), SEG_LK = new Int32Array(NRS).fill(-1);
+BR.forEach(r => {
+  let p = 0; r.d.forEach((dd, j) => { p += dd; RS_STOP[r.off + j] = p; RS_ROUTE[r.off + j] = r.i; });
+  for (let j = 0; j < r.len - 1; j++) {
+    const a = RS_STOP[r.off + j], b = RS_STOP[r.off + j + 1];
+    SEG_M[r.off + j] = distM(SLAT[a], SLNG[a], SLAT[b], SLNG[b]);
+    if (r.lk) SEG_LK[r.off + j] = AL[r.lk.charCodeAt(2 * j)] * ALN + AL[r.lk.charCodeAt(2 * j + 1)] - 1;
+  }
+  delete r.d; delete r.lk;
+});
+const busKey = r => r.rg + ':' + r.name;
+const SAME = new Map(); BR.forEach(r => { const k = busKey(r); if (!SAME.has(k)) SAME.set(k, []); SAME.get(k).push(r.i); });
+
+/* 도로 소통: TOPIS 링크별 시간대 평균 속도 (h = h시~h+1시) */
+const TLN = TRF.links.length, TL_F = Uint8Array.from(TRF.links, l => l[1]);
+const SPC = {};
+function speedsAt(h, we) {
+  const k = h + (we ? 'e' : 'd');
+  if (!SPC[k]) { const a = new Uint8Array(TLN); TRF.links.forEach((l, i) => { a[i] = (we ? l[4] : l[3]).charCodeAt(h) - 48; }); SPC[k] = a; }
+  return SPC[k];
+}
+// 서울시 소통 기준: 일반도로 15·25km/h, 도시고속도로 30·50km/h
+const congestion = (f, v) => !(v > 0) ? -1 : f === 0 ? (v < 30 ? 2 : v < 50 ? 1 : 0) : (v < 15 ? 2 : v < 25 ? 1 : 0);
+const CONG = [{ t: '원활', c: '#1E9A52' }, { t: '서행', c: '#F2A900' }, { t: '정체', c: '#E0312B' }];
+
+/* ───────── 열차 혼잡도 (서울교통공사 1~8호선, 역·방향별 30분 평균, 정원 160명 = 100%) ───────── */
+const CGD = JSON.parse(document.getElementById('cong-json').textContent);
+// 글자를 얹을 때 대비가 나오게 고른 색 (ink = 그 위 글자색)
+const CROWD = [{ t: '여유', c: '#14843F', ink: '#fff' }, { t: '보통', c: '#F2C300', ink: '#1A1A1A' }, { t: '주의', c: '#F27A00', ink: '#1A1A1A' }, { t: '혼잡', c: '#D92B2B', ink: '#fff' }];
+const crowdLv = v => v <= 80 ? 0 : v < 130 ? 1 : v < 150 ? 2 : 3; // 서울교통공사 4단계
+const DAY_TXT = ['평일', '토요일', '일요일'];
+const todayIdx = () => { const d = new Date().getDay(); return d === 0 ? 2 : d === 6 ? 1 : 0; };
+const slotOf = min => { let m = ((Math.round(min) % 1440) + 1440) % 1440; if (m < CGD.start) m += 1440; const s = Math.floor((m - CGD.start) / CGD.step); return s >= 0 && s < CGD.n ? s : -1; };
+const slotTxt = min => { const s = slotOf(min); if (s < 0) return ''; const a = CGD.start + s * CGD.step; return `${hm(a)}~${hm(a + CGD.step)}`; };
+// a역에서 b역 쪽으로 떠나는 열차의 그 시간대 평균 혼잡도(%)
+function crowdAt(line, a, b, min, day) {
+  const row = CGD.pair[`${line}:${a}>${b}`]; if (row == null) return null;
+  const s = slotOf(min); if (s < 0) return null;
+  return CGD.rows[row][3 + day].charCodeAt(s) - 48;
+}
+// 지하철 구간에서 역마다 떠나는 시각 (마지막은 도착 시각). 역간 시간이 없으면 평균으로
+function legTimes(l, boardMin) {
+  const out = [boardMin], per = l.n ? l.min / l.n : 0; let t = boardMin;
+  for (let i = 0; i < l.st.length - 1; i++) { t += l.ts && l.ts[i] != null ? l.ts[i] : per; out.push(t); }
+  return out;
+}
+// 지하철 한 구간의 역별 혼잡도: 그 역을 떠나는 시각의 30분 평균
+function legCrowd(l, boardMin, day) {
+  const T = legTimes(l, boardMin), vals = []; let max = null;
+  for (let i = 0; i < l.st.length - 1; i++) {
+    const t = T[i], v = crowdAt(l.line, l.st[i], l.st[i + 1], t, day);
+    vals.push(v);
+    if (v != null && (!max || v > max.v)) max = { v, a: l.st[i], b: l.st[i + 1], t };
+  }
+  return max ? { vals, T, max, lv: crowdLv(max.v), n: vals.filter(v => v != null).length } : null;
+}
+// 경로에서 가장 붐비는 지하철 구간
+function routeCrowd(r, depMin, day) {
+  let t = depMin, best = null;
+  for (const l of r.legs) {
+    if (l.k === 'ride') { const c = legCrowd(l, t + l.wait, day); if (c && (!best || c.max.v > best.max.v)) best = c; }
+    t += (l.k === 'ride' || l.k === 'bus' ? l.wait : 0) + l.min;
+  }
+  return best;
+}
+// 열차 안에 있는 시간을 혼잡 단계별로 나눈다 (분). busy = 주의·혼잡(130% 이상) 열차에 있는 시간
+const SEATS = 54, CAR_CAP = 160; // 서울교통공사 전동차 1칸 정원 160명 (좌석 54 + 입석 106)
+function crowdExposure(r, depMin, day) {
+  const lv = [0, 0, 0, 0]; let none = 0, max = null, t = depMin;
+  for (const l of r.legs) {
+    if (l.k === 'ride') {
+      const T = legTimes(l, t + l.wait);
+      for (let i = 0; i < l.st.length - 1; i++) {
+        const v = crowdAt(l.line, l.st[i], l.st[i + 1], T[i], day), d = T[i + 1] - T[i];
+        if (v == null) none += d;
+        else { lv[crowdLv(v)] += d; if (!max || v > max.v) max = { v, a: l.st[i], b: l.st[i + 1], t: T[i], line: l.line }; }
+      }
+    }
+    t += (l.k === 'ride' || l.k === 'bus' ? l.wait : 0) + l.min;
+  }
+  return max ? { lv, none, max, busy: lv[2] + lv[3] } : null;
+}
+const perCar = v => Math.round(v / 100 * CAR_CAP); // 혼잡도 % → 한 칸에 탄 사람 수
+
+/* 버스 구간 시간: 직선거리 × DETOUR 를 (도로 속도 × CAR2BUS)로 달리고 정류장마다 DWELL 분 선다 */
+const BM = BUS.meta.calib.model;
+const RF = [1, 1, 1 / (BUS.meta.calib.incheon.ratio || 1)]; // 인천은 공식 운행시간보다 길게 나와 그만큼 줄인다
+const RIDE = {};
+function busRide(h, we) {
+  const key = h + (we ? 'e' : 'd'); if (RIDE[key]) return RIDE[key];
+  const sp = speedsAt(h, we), loc = [];
+  for (let i = 0; i < TLN; i++) if (TL_F[i] >= 2 && sp[i] > 0) loc.push(sp[i]);
+  loc.sort((a, b) => a - b);
+  const base = (loc[loc.length >> 1] || 20) * BM.CAR2BUS, out = new Float32Array(NRS);
+  for (let k = 0; k < NRS; k++) {
+    const d = SEG_M[k], li = SEG_LK[k]; let v;
+    if (li >= 0 && sp[li] > 0) v = Math.min(BM.VMAX, Math.max(BM.VMIN, sp[li] * BM.CAR2BUS));
+    else { v = base; if (d > BM.HWY_M) v = Math.max(v, BM.HWY_V); }
+    out[k] = (d * BM.DETOUR / 1000 / v * 60 + BM.DWELL) * RF[BR[RS_ROUTE[k]].rg];
+  }
+  out.base = base;
+  return RIDE[key] = out;
+}
+const within = (m, a, b) => a <= b ? m >= a && m <= b : m >= a || m <= b;
+// 출발 시각에 다니는 노선만 배차 간격을 준다 (0 = 운행 안 함)
+function busHeadways(band, depMin) {
+  const m = ((Math.round(depMin) % 1440) + 1440) % 1440, out = new Float32Array(BR.length);
+  for (const r of BR) {
+    const night = r.type === 'night';
+    const ok = r.first >= 0 && r.last >= 0 && r.first !== r.last ? within(m, r.first, (r.last + 40) % 1440) : night ? within(m, 1410, 270) : within(m, 300, 1439);
+    if (!ok) continue;
+    // 출근·퇴근 전용 노선은 이름으로만 구분된다
+    if (/출근/.test(r.name) && !within(m, 300, 630)) continue;
+    if (/퇴근/.test(r.name) && !within(m, 960, 1439)) continue;
+    if (/예약/.test(r.name)) continue; // 좌석을 미리 예약해야 타는 노선
+    out[r.i] = night ? r.hw[1] : band === 'rh' ? r.hw[0] : band === 'nh' ? r.hw[1] : r.hw[1] * 1.5;
+  }
+  return out;
+}
+
+/* 정류장 격자 (약 550m 칸) */
+const fastM = (a, b, c, d) => { const dy = (c - a) * 111000, dx = (d - b) * 88200; return Math.sqrt(dy * dy + dx * dx); };
+const SGRID = new Map();
+for (let s = 0; s < NS; s++) { const k = Math.floor(SLAT[s] * 200) * 100000 + Math.floor(SLNG[s] * 160); let a = SGRID.get(k); if (!a) SGRID.set(k, a = []); a.push(s); }
+function stopsNear(lat, lng, R, max) {
+  const cy = Math.floor(lat * 200), cx = Math.floor(lng * 160), rr = Math.ceil(R / 550), out = [];
+  for (let dy = -rr; dy <= rr; dy++) for (let dx = -rr; dx <= rr; dx++) {
+    const a = SGRID.get((cy + dy) * 100000 + cx + dx);
+    if (a) for (const s of a) { const m = fastM(lat, lng, SLAT[s], SLNG[s]); if (m <= R) out.push({ s, m }); }
+  }
+  out.sort((a, b) => a.m - b.m);
+  return max ? out.slice(0, max) : out;
+}
+const STOP_WALK_M = 200, ST_STOP_M = 300;
+const NOSTOP = new Uint8Array(NS);
+for (let s = 0; s < NS; s++) if (/미정차|\(가상\)|\(경유\)/.test(stopNm(s))) NOSTOP[s] = 1;
+// 노선-정류장 k 다음으로 실제로 서는 정류장 (방면 표시용)
+const nextStop = k => { const r = BR[RS_ROUTE[k]], e = r.off + r.len; for (let j = k + 1; j < e; j++) if (!NOSTOP[RS_STOP[j]]) return RS_STOP[j]; return RS_STOP[Math.min(k + 1, e - 1)]; };
+let BG = null;
+function busGraph() {
+  if (BG) return BG;
+  const t0 = performance.now();
+  // 정류장 → 그 자리에서 탈 수 있는 노선-정류장 (종점 제외). 미정차·가상·경유 지점은 지나가기만 한다
+  const ns = NOSTOP;
+  const bOff = new Int32Array(NS + 1);
+  for (const r of BR) for (let j = 0; j < r.len - 1; j++) { const s = RS_STOP[r.off + j]; if (!ns[s]) bOff[s + 1]++; }
+  for (let s = 0; s < NS; s++) bOff[s + 1] += bOff[s];
+  const bList = new Int32Array(bOff[NS]), fill = bOff.slice(0, NS);
+  for (const r of BR) for (let j = 0; j < r.len - 1; j++) { const k = r.off + j; if (!ns[RS_STOP[k]]) bList[fill[RS_STOP[k]]++] = k; }
+  // 정류장끼리 걸어서 갈아타기
+  const wOff = new Int32Array(NS + 1), wTo = [], wT = [];
+  for (let s = 0; s < NS; s++) { for (const x of stopsNear(SLAT[s], SLNG[s], STOP_WALK_M, 11)) if (x.s !== s) { wTo.push(x.s); wT.push(x.m * DETOUR / WALK_MPM); } wOff[s + 1] = wTo.length; }
+  // 역 출구 → 정류장, 정류장 → 역 입구
+  const c2s = Array.from({ length: N }, () => []), s2c = new Map();
+  ST.forEach(st => stopsNear(st.lat, st.lng, ST_STOP_M, 16).forEach(x => {
+    const t = x.m * DETOUR / WALK_MPM; c2s[st.i].push([x.s, t]);
+    let l = s2c.get(x.s); if (!l) s2c.set(x.s, l = []); l.push([st.i, t]);
+  }));
+  BG = { bOff, bList, wOff, wTo: Int32Array.from(wTo), wT: Float32Array.from(wT), c2s, s2c, ms: Math.round(performance.now() - t0) };
+  return BG;
+}
+
+/* ───────── 탐색 (지하철 승강장 그래프 + 버스 정류장/노선-정류장 노드, A*) ───────── */
+class THeap {
+  constructor(n) { this.p = new Float64Array(n); this.v = new Int32Array(n); this.n = 0; }
+  push(v, p) {
+    if (this.n === this.p.length) { const np = new Float64Array(this.n * 2), nv = new Int32Array(this.n * 2); np.set(this.p); nv.set(this.v); this.p = np; this.v = nv; }
+    const P = this.p, V = this.v; let i = this.n++;
+    while (i > 0) { const j = (i - 1) >> 1; if (P[j] <= p) break; P[i] = P[j]; V[i] = V[j]; i = j; }
+    P[i] = p; V[i] = v;
+  }
+  pop() {
+    const P = this.p, V = this.v, top = V[0], n = --this.n;
+    if (n > 0) { const p = P[n], v = V[n]; let i = 0; for (;;) { let l = 2 * i + 1; if (l >= n) break; if (l + 1 < n && P[l + 1] < P[l]) l++; if (P[l] >= p) break; P[i] = P[l]; V[i] = V[l]; i = l; } P[i] = p; V[i] = v; }
+    return top;
+  }
+}
+const SB0 = TOT, RB0 = TOT + NS, TOTAL = RB0 + NRS;
+const NLAT = new Float64Array(TOT), NLNG = new Float64Array(TOT);
+ST.forEach(s => { NLAT[s.i] = NLAT[N + s.i] = s.lat; NLNG[s.i] = NLNG[N + s.i] = s.lng; });
+PD.forEach((p, i) => { NLAT[PL0 + i] = ST[p.c].lat; NLNG[PL0 + i] = ST[p.c].lng; });
+// 버스+지하철 탐색은 (지하철 탔나, 버스 탔나) 네 겹으로 노드를 늘려 둘 다 탄 경로만 도착으로 친다
+let CAP = 0, DIST, STAMP, PREV, PKIND, PT, POBJ;
+function ensureCap(n) { if (CAP >= n) return; CAP = n; DIST = new Float64Array(n); STAMP = new Int32Array(n); PREV = new Int32Array(n); PKIND = new Int8Array(n); PT = new Float32Array(n); POBJ = new Array(n); }
+ensureCap(TOTAL);
+let STAMPN = 0;
+const HEAP = new THeap(1 << 16);
+const HV = 1100; // A* 어림 속도 m/분(66km/h): 직선거리로 이보다 빨리 가는 구간은 거의 없다
+const BK = [null, 'bboard', 'bride', 'balight', 'bwalk', 's2c', 'c2s'];
+const WALKISH = new Set(['o', 'd', 'od', 'walk', 'bo', 'bd']);
+function search(S, mode, pen) {
+  const mixed = !!S.mix; if (mixed) ensureCap(4 * TOTAL);
+  const cur = ++STAMPN, tl = S.to.lat, tn = S.to.lng, { g, ex, hwB, ride, sub, bus } = S, B = BG;
+  // 섞어 타기는 네 겹이라 넓게 퍼지므로 어림값을 조금 키워(1.25배) 목적지 쪽으로 서둘러 찾는다. 최적보다 조금 느린 경로가 나올 수 있다
+  const hv = mixed ? HV / 1.25 : HV;
+  const h = v => {
+    let la, ln;
+    if (v < TOT) { la = NLAT[v]; ln = NLNG[v]; } else { const s = v < RB0 ? v - SB0 : RS_STOP[v - RB0]; la = SLAT[s]; ln = SLNG[s]; }
+    const dy = (la - tl) * 111000, dx = (ln - tn) * 88200; return Math.sqrt(dy * dy + dx * dx) / hv;
+  };
+  const wc = mode === 'walk' ? t => t * 2.5 : t => t;
+  // 탈 때마다 3분 어치 부담을 더해, 1~2분 아끼려고 갈아타는 경로를 거른다 (시간 계산에는 안 들어감)
+  const xAdd = (mode === 'xfer' ? 10 : 0) + 3;
+  const cost = e => {
+    let c = e.t;
+    if (e.k === 'ride' && pen && pen.s.has(e.x.s)) c *= 1.8;
+    if (e.k === 'board' || e.k === 'xfer') c += xAdd;
+    if (mode === 'walk') { if (WALKISH.has(e.k)) c += e.t * 1.5; else if (e.k === 'xfer') c += e.x.walk * 1.5; }
+    return c;
+  };
+  const H = HEAP; H.n = 0;
+  // v 는 겹 안의 노드 번호, lay 는 겹(0~3). 섞어 타기에서는 두 수단을 다 탄 겹(3)에서만 도착할 수 있다
+  const relax = (u, du, v, lay, t, c, kind, obj) => {
+    if (mixed && v === D_NODE && lay !== 3) return;
+    const id = lay * TOTAL + v, nd = du + c;
+    if (STAMP[id] === cur && nd >= DIST[id]) return;
+    STAMP[id] = cur; DIST[id] = nd; PREV[id] = u; PKIND[id] = kind; PT[id] = t; if (!kind) POBJ[id] = obj;
+    H.push(id, nd + h(v));
+  };
+  const GOAL = mixed ? 3 * TOTAL + D_NODE : D_NODE;
+  STAMP[O_NODE] = cur; DIST[O_NODE] = 0; H.push(O_NODE, 0);
+  while (H.n) {
+    const f = H.p[0], u = H.pop(), du = DIST[u];
+    const L = mixed ? (u / TOTAL) | 0 : 0, b = u - L * TOTAL;
+    if (f > du + h(b) + 1e-6) continue;
+    if (u === GOAL) break;
+    const LS = mixed ? L | 1 : 0, LB = mixed ? L | 2 : 0;
+    if (b < TOT) {
+      if (b === O_NODE) { for (const e of ex.get(b)) if ((e.k !== 'o' || sub) && (e.k !== 'bo' || bus)) relax(u, du, e.to, L, e.t, cost(e), 0, e); continue; }
+      // 탔다고 치는 건 한 역 이상 실제로 갔을 때다 (타자마자 내리는 꼼수 경로를 막는다)
+      if (sub) { const A = g[b]; for (let i = 0; i < A.length; i++) { const e = A[i]; relax(u, du, e.to, e.k === 'ride' ? LS : L, e.t, cost(e), 0, e); } }
+      const X = ex.get(b); if (X) for (const e of X) relax(u, du, e.to, L, e.t, cost(e), 0, e);
+      if (bus && b >= N && b < 2 * N) for (const [s, t] of B.c2s[b - N]) relax(u, du, SB0 + s, L, t, wc(t), 6);
+    } else if (b < RB0) {
+      const s = b - SB0;
+      for (let i = B.bOff[s], e = B.bOff[s + 1]; i < e; i++) { const k = B.bList[i], hw = hwB[RS_ROUTE[k]]; if (hw > 0) relax(u, du, RB0 + k, L, hw / 2, hw / 2 + xAdd, 1); }
+      for (let i = B.wOff[s], e = B.wOff[s + 1]; i < e; i++) { const t = B.wT[i]; relax(u, du, SB0 + B.wTo[i], L, t, wc(t), 4); }
+      if (sub) { const A = B.s2c.get(s); if (A) for (const [c, t] of A) relax(u, du, c, L, t, wc(t), 5); }
+      const X = ex.get(b); if (X) for (const e of X) relax(u, du, e.to, L, e.t, cost(e), 0, e);
+    } else {
+      const k = b - RB0, r = BR[RS_ROUTE[k]];
+      // 섞어 타기에서 '버스를 탔다'는 두 정류장 이상 갔을 때만 친다 (한 정류장 타고 역으로 걸어 돌아오는 경로를 막는다)
+      const LB2 = mixed && PKIND[u] === 2 ? LB : L;
+      if (k + 1 < r.off + r.len) { const t = ride[k]; relax(u, du, b + 1, LB2, t, pen && pen.b.has(r.i) ? t * 1.8 : t, 2); }
+      if (!NOSTOP[RS_STOP[k]]) relax(u, du, SB0 + RS_STOP[k], L, 0, 0, 3);
+    }
+  }
+  if (STAMP[GOAL] !== cur) return null;
+  const path = []; let v = GOAL;
+  while (v !== O_NODE) { const k = PKIND[v], u = PREV[v]; path.push(k ? { from: u % TOTAL, to: v % TOTAL, t: PT[v], k: BK[k] } : POBJ[v]); v = u; }
+  return path.reverse();
+}
+
+function nearStations(pt) {
+  const all = ST.map(s => ({ c: s.i, m: distM(pt.lat, pt.lng, s.lat, s.lng) })).sort((a, b) => a.m - b.m);
+  if (pt.kind === 'st') return [{ c: pt.c, m: 0 }, ...all.filter(x => x.c !== pt.c && x.m < 700).slice(0, 3)];
+  const near = all.filter(x => x.m < 1500).slice(0, 6);
+  return near.length >= 2 ? near : all.slice(0, 3);
+}
+
+function nearStops(pt) {
+  const a = pt.kind === 'st' ? stopsNear(pt.lat, pt.lng, 500, 16) : stopsNear(pt.lat, pt.lng, 700, 24);
+  return a.length ? a : stopsNear(pt.lat, pt.lng, 1500, 4);
+}
+
+// 장소: o 출발지, d 도착지, st 역, bs 버스 정류장
+const P_O = { t: 'o' }, P_D = { t: 'd' };
+function buildRoute(path) {
+  const legs = []; let cur = null, egress = 0;
+  // 이어지는 도보는 한 구간으로 합친다. 지하철에서 내린 직후면 승강장→출구 시간을 더한다.
+  const walk = (a, b, min, m) => {
+    const egr = egress > 0; min += egress; egress = 0;
+    const l = legs[legs.length - 1];
+    if (l && l.k === 'walk') { l.b = b; l.min += min; l.m += m; return; }
+    legs.push({ k: 'walk', a, b, min, m, egr, acc: false });
+  };
+  const startRide = (pi, w, hw) => { const p = PD[pi - PL0]; cur = { k: 'ride', line: SEQ[p.s].line, seqs: [SEQ[p.s].id], st: [p.c], ts: [], min: 0, wait: w, hw, n: 0, offN: 0, dir: p.dir }; legs.push(cur); };
+  for (const e of path) {
+    switch (e.k) {
+      case 'o': walk(P_O, { t: 'st', c: e.x.c }, e.t, e.x.m); break;
+      case 'od': walk(P_O, P_D, e.t, e.x.m); break;
+      case 'bo': walk(P_O, { t: 'bs', s: e.x.s }, e.t, e.x.m); break;
+      case 'board': { const l = legs[legs.length - 1]; if (l && l.k === 'walk') { l.min += ACCESS; l.acc = true; } startRide(e.to, e.x.w, e.x.hw); break; }
+      case 'ride': cur.st.push(PD[e.to - PL0].c); cur.ts.push(e.t); cur.min += e.t; cur.n++; cur.offN += e.x.off; break;
+      case 'cont': { const id = SEQ[e.x.s].id; if (!cur.seqs.includes(id)) cur.seqs.push(id); break; }
+      case 'xfer': { const c = PD[e.from - PL0].c; legs.push({ k: 'xfer', c, a: cur.line, b: SEQ[e.x.s].line, min: e.x.walk, m: e.x.m, off: e.x.off, same: !!e.x.same }); startRide(e.to, e.x.w, e.x.hw); break; }
+      case 'alight': cur = null; egress = EGRESS; break;
+      case 'walk': walk({ t: 'st', c: e.from - N }, { t: 'st', c: e.to }, e.t, e.x.m); break;
+      case 'd': walk({ t: 'st', c: e.x.c }, P_D, e.t, e.x.m); break;
+      case 'bd': walk({ t: 'bs', s: e.x.s }, P_D, e.t, e.x.m); break;
+      case 'bwalk': walk({ t: 'bs', s: e.from - SB0 }, { t: 'bs', s: e.to - SB0 }, e.t, e.t * WALK_MPM); break;
+      case 's2c': walk({ t: 'bs', s: e.from - SB0 }, { t: 'st', c: e.to }, e.t, e.t * WALK_MPM); break;
+      case 'c2s': walk({ t: 'st', c: e.from - N }, { t: 'bs', s: e.to - SB0 }, e.t, e.t * WALK_MPM); break;
+      case 'bboard': { const k = e.to - RB0; cur = { k: 'bus', r: RS_ROUTE[k], rs: [k], stops: [RS_STOP[k]], min: 0, wait: e.t, hw: e.t * 2, n: 0 }; legs.push(cur); break; }
+      case 'bride': { const k = e.to - RB0; cur.rs.push(k); cur.stops.push(RS_STOP[k]); cur.min += e.t; cur.n++; break; }
+      case 'balight': cur = null; break;
+    }
+  }
+  const rides = legs.filter(l => l.k === 'ride' || l.k === 'bus');
+  const walkT = legs.reduce((a, l) => a + (l.k === 'walk' || l.k === 'xfer' ? l.min : 0), 0);
+  const wait = rides.reduce((a, l) => a + l.wait, 0), ride = rides.reduce((a, l) => a + l.min, 0);
+  // 같은 버스 번호를 다른 정류장에서 타는 경우는 같은 경로로 본다
+  const id = rides.map(r => r.k === 'bus' ? 'B' + busKey(BR[r.r]) : `${r.line}@${r.st[0]}>${r.st[r.st.length - 1]}`).join('|') || 'walk';
+  return { id, legs, rides, walk: walkT, wait, ride, total: walkT + wait + ride, xfers: Math.max(0, rides.length - 1) };
+}
+
+const SEQ_BY_ID = {}; SEQ.forEach(q => { SEQ_BY_ID[q.id] = q.si; });
+const hourOf = m => Math.floor((((Math.round(m) % 1440) + 1440) % 1440) / 60);
+const EMPTY_SETS = { all: [], sub: [], bus: [], mix: [] };
+// 갈아타는 사이에 400m도 안 되는 거리를 버스로 가는 경로 (걸어도 되는 거리라 목록에서 뺀다)
+const hopM = l => fastM(SLAT[l.stops[0]], SLNG[l.stops[0]], SLAT[l.stops[l.stops.length - 1]], SLNG[l.stops[l.stops.length - 1]]);
+const sillyHop = r => r.rides.length > 1 && r.rides.some(l => l.k === 'bus' && hopM(l) < 400);
+function pickRoutes(list, n) {
+  const ok = list.filter(r => !sillyHop(r)); if (ok.length) list = ok;
+  const by = new Map();
+  for (const r of list) { const o = by.get(r.id); if (!o || r.total < o.total) by.set(r.id, r); }
+  const out = [...by.values()].sort((a, b) => a.total - b.total);
+  if (!out.length) return out;
+  return out.filter(r => r.total <= out[0].total * 1.5 + 12).slice(0, n);
+}
+function findRoutes(from, to, depMin, we) {
+  const band = bandOf(depMin), g = baseGraph(band);
+  busGraph();
+  const hwB = busHeadways(band, depMin), ride = busRide(hourOf(depMin), we);
+  NLAT[O_NODE] = from.lat; NLNG[O_NODE] = from.lng; NLAT[D_NODE] = to.lat; NLNG[D_NODE] = to.lng;
+  const ex = new Map([[O_NODE, []]]), addEx = (a, e) => { let l = ex.get(a); if (!l) ex.set(a, l = []); l.push(e); };
+  const wt = m => m * DETOUR / WALK_MPM;
+  nearStations(from).forEach(({ c, m }) => addEx(O_NODE, { from: O_NODE, to: c, t: wt(m), k: 'o', x: { m: m * DETOUR, c } }));
+  nearStations(to).forEach(({ c, m }) => addEx(N + c, { from: N + c, to: D_NODE, t: wt(m), k: 'd', x: { m: m * DETOUR, c } }));
+  nearStops(from).forEach(({ s, m }) => addEx(O_NODE, { from: O_NODE, to: SB0 + s, t: wt(m), k: 'bo', x: { m: m * DETOUR, s } }));
+  nearStops(to).forEach(({ s, m }) => addEx(SB0 + s, { from: SB0 + s, to: D_NODE, t: wt(m), k: 'bd', x: { m: m * DETOUR, s } }));
+  const direct = distM(from.lat, from.lng, to.lat, to.lng);
+  if (direct < 2500) addEx(O_NODE, { from: O_NODE, to: D_NODE, t: wt(direct), k: 'od', x: { m: direct * DETOUR } });
+  // 최소시간 → 최소환승 → 최소도보 → 쓴 노선을 하나씩 피해 다시
+  // alt=false: 다른 탭이 대안을 이미 찾아 두니 노선을 피해 다시 찾기는 건너뛴다
+  const run = (sub, bus, mix, alt = true) => {
+    const S = { g, ex, hwB, ride, sub, bus, mix, to }, found = [];
+    const take = p => { if (!p) return null; const r = buildRoute(p); found.push(r); return r; };
+    const best = take(search(S, 'time', null));
+    if (!best) return [];
+    take(search(S, 'xfer', null)); if (!mix) take(search(S, 'walk', null));
+    if (!alt) return pickRoutes(found, 6);
+    const us = [...new Set(best.rides.filter(l => l.k === 'ride').flatMap(l => l.seqs.map(id => SEQ_BY_ID[id])))];
+    const ub = [...new Set(best.rides.filter(l => l.k === 'bus').flatMap(l => SAME.get(busKey(BR[l.r]))))];
+    const one = [...us.map(s => ({ s: new Set([s]), b: new Set() })), ...[...new Set(best.rides.filter(l => l.k === 'bus').map(l => busKey(BR[l.r])))].map(k => ({ s: new Set(), b: new Set(SAME.get(k)) }))];
+    one.slice(0, mix ? 2 : 3).forEach(p => take(search(S, 'time', p)));
+    if (one.length > 1 && !mix) take(search(S, 'time', { s: new Set(us), b: new Set(ub) }));
+    return pickRoutes(found, 6);
+  };
+  const off = band === 'off';
+  const T = [performance.now()], lap = () => T.push(performance.now());
+  const sub = off ? [] : run(true, false); lap();
+  const bus = run(false, true); lap();
+  const mix = off ? [] : run(true, true, true); lap();
+  const all = off ? bus : pickRoutes([...run(true, true, false, false), ...sub, ...bus, ...mix], 8); lap();
+  findRoutes.ms = ['sub', 'bus', 'mix', 'all'].map((k, i) => k + ' ' + Math.round(T[i + 1] - T[i])).join(' · ');
+  return { band, sets: { all, sub, bus, mix } };
+}
+
+/* ───────── 표시용 도우미 ───────── */
+const hm = m => { const t = ((Math.round(m) % 1440) + 1440) % 1440; return String(Math.floor(t / 60)).padStart(2, '0') + ':' + String(t % 60).padStart(2, '0'); };
+const mins = m => Math.max(1, Math.round(m));
+const meters = m => m >= 1000 ? (m / 1000).toFixed(1) + 'km' : Math.round(m / 10) * 10 + 'm';
+const dirLabel = r => { const nx = ST[r.st[1]] ? ST[r.st[1]].name + ' 방면' : ''; return r.seqs[0] === '2-lp' ? (r.dir > 0 ? '내선순환 ' : '외선순환 ') + nx : nx; };
+const busDir = l => l.stops[1] != null ? stopNm(nextStop(l.rs[0])) + ' 방면' : '';
+const placeName = (p, from, to) => p.t === 'o' ? (from ? from.label : '출발지') : p.t === 'd' ? (to ? to.label : '도착지') : p.t === 'st' ? stName(p.c) : stopNm(p.s) + ' 정류장';
+const placeLL = (p, from, to) => p.t === 'o' ? from : p.t === 'd' ? to : p.t === 'st' ? ST[p.c] : { lat: SLAT[p.s], lng: SLNG[p.s] };
+const rideFrom = l => l.k === 'bus' ? stopNm(l.stops[0]) : ST[l.st[0]].name;
+// 버스 구간이 지나는 도로의 소통 (서울 도로 링크와 맞춘 구간만, 거리 가중)
+function legCong(l, sp, rtSp) {
+  const cnt = [0, 0, 0]; let n = 0, rt = 0;
+  for (let i = 0; i < l.rs.length - 1; i++) {
+    const k = l.rs[i], li = SEG_LK[k]; if (li < 0) continue;
+    let v = sp[li]; if (rtSp && rtSp.has(li)) { v = rtSp.get(li); rt++; }
+    const c = congestion(TL_F[li], v); if (c >= 0) { cnt[c] += SEG_M[k]; n++; }
+  }
+  return n ? { cnt, n, rt } : null;
+}
+const compass = (a, b) => { const dy = b.lat - a.lat, dx = (b.lng - a.lng) * Math.cos(rad(a.lat)); const ang = (Math.atan2(dx, dy) * 180 / Math.PI + 360) % 360; return ['북', '북동', '동', '남동', '남', '남서', '서', '북서'][Math.round(ang / 45) % 8]; };
+function pointLabel(lat, lng) {
+  let best = null; ST.forEach(s => { const m = distM(lat, lng, s.lat, s.lng); if (!best || m < best.m) best = { s, m }; });
+  if (best.m < 60) return { label: stName(best.s.i), near: '역 앞' };
+  return { label: `${stName(best.s.i)} ${compass(best.s, { lat, lng })}쪽 ${meters(best.m)}`, near: '지도에서 고른 지점' };
+}
+function searchStations(q) {
+  const k = norm(q); if (!k) return [];
+  return ST.map(s => ({ s, r: s.key === k ? 0 : s.key.startsWith(k) ? 1 : s.key.includes(k) ? 2 : 9 }))
+    .filter(x => x.r < 9).sort((a, b) => a.r - b.r || b.s.lines.length - a.s.lines.length || a.s.key.length - b.s.key.length).slice(0, 8).map(x => x.s);
+}
+const ptOfStation = c => ({ kind: 'st', c, lat: ST[c].lat, lng: ST[c].lng, label: stName(c) });
+const byName = n => { const s = ST.find(x => x.key === norm(n)); return s ? ptOfStation(s.i) : null; };
+
+/* ───────── 실시간 (로컬 서버가 있을 때만) ───────── */
+const RT = { ok: false, sub: false, bus: false, traffic: false, cache: {} };
+async function rtProbe() {
+  if (!/^https?:$/.test(location.protocol) || /claude\.ai|claudeusercontent/.test(location.hostname)) return false;
+  try {
+    const ctl = new AbortController(); setTimeout(() => ctl.abort(), 1500);
+    const j = await (await fetch('/api/status', { signal: ctl.signal })).json();
+    RT.sub = !!j.realtime; RT.bus = !!j.bus; RT.traffic = !!j.traffic; RT.ok = RT.sub || RT.bus || RT.traffic; RT.info = j; return RT.ok;
+  } catch (e) { return false; }
+}
+async function rtGet(url) {
+  const c = RT.cache[url]; if (c && Date.now() - c.at < 20000) return c.v;
+  const j = await (await fetch(url)).json();
+  if (!j.ok) throw new Error(j.error || '실시간 조회 실패');
+  RT.cache[url] = { at: Date.now(), v: j }; return j;
+}
+// 첫 승차의 대기 시간을 실제 도착 정보로 바꾼다
+async function applyRealtime(routes) {
+  const out = [];
+  for (const r0 of routes) {
+    const r = { ...r0, legs: r0.legs.map(l => ({ ...l })) }; r.rides = r.legs.filter(l => l.k === 'ride' || l.k === 'bus');
+    const f = r.rides[0];
+    if (f && (f.k === 'ride' ? RT.sub : RT.bus)) {
+      try {
+        const before = r.legs.slice(0, r.legs.indexOf(f)).reduce((a, l) => a + l.min, 0);
+        let mins;
+        if (f.k === 'ride') {
+          const { list } = await rtGet('/api/arrival?station=' + encodeURIComponent(ST[f.st[0]].name));
+          const nx = norm(ST[f.st[1]].name);
+          mins = list.filter(a => a.line === f.line && norm(a.next || '') === nx).map(a => a.sec / 60);
+        } else {
+          const { list } = await rtGet(`/api/bus-arrival?stop=${f.stops[0]}&route=${f.r}`);
+          mins = list.map(s => s / 60);
+        }
+        const hit = mins.filter(m => m >= before).sort((a, b) => a - b)[0];
+        if (hit != null) { const nw = hit - before; r.total += nw - f.wait; r.wait += nw - f.wait; f.wait = nw; f.rt = hit; }
+        else f.rtMiss = true;
+      } catch (e) { f.rtErr = e.message; }
+    }
+    out.push(r);
+  }
+  return out;
+}
+// 경로 위 서울 도로 링크의 실시간 속도 {링크번호: km/h}
+const rtTraffic = async links => (await rtGet('/api/traffic?links=' + links.join(','))).speeds || {};
+
+/* ───────── 작은 부품 ───────── */
+function Chip({ id, big }) {
+  const l = LINE[id]; const short = /^\d$/.test(l.short);
+  return <span className={`inline-grid place-items-center font-bold whitespace-nowrap shrink-0 ${short ? (big ? 'w-[26px] h-[26px] rounded-full text-[14px]' : 'w-[22px] h-[22px] rounded-full text-[12px]') : (big ? 'h-[26px] px-2 rounded-full text-[13px]' : 'h-[22px] px-1.5 rounded-full text-[12px]')}`} style={{ background: l.color, color: l.text }}>{l.short}</span>;
+}
+function BusChip({ r }) {
+  const b = BTYPE[r.type];
+  return <span className="inline-grid place-items-center h-[22px] px-1.5 rounded-[4px] text-[12px] font-bold whitespace-nowrap shrink-0" style={{ background: b.c, color: b.ink || '#fff' }}>{r.name}</span>;
+}
+const RideChip = ({ l }) => l.k === 'bus' ? <BusChip r={BR[l.r]} /> : <Chip id={l.line} />;
+const rideColor = l => l.k === 'bus' ? [BTYPE[BR[l.r].type].c, BTYPE[BR[l.r].type].ink || '#fff'] : [LINE[l.line].color, LINE[l.line].text];
+// 막대 위 노선 표시: 숫자 노선은 숫자, 나머지는 전철·버스 모양
+function BarMark({ l }) {
+  const [bg, fg] = rideColor(l), digit = l.k === 'ride' && /^\d$/.test(LINE[l.line].short);
+  return (
+    <span className="absolute left-0 top-1/2 -translate-y-1/2 grid place-items-center w-[26px] h-[26px] rounded-full text-[13px] font-bold ring-2 ring-[var(--panel)]" style={{ background: bg, color: fg }}>
+      {digit ? LINE[l.line].short : <Ico n={l.k === 'bus' ? 'bus' : 'train'} size={15} />}
+    </span>
+  );
+}
+function Bar({ r, max }) {
+  return (
+    <div className="mt-3.5 flex items-center gap-[3px] h-[26px]" style={{ width: Math.max(28, r.total / max * 100) + '%' }} aria-hidden="true">
+      {r.legs.map((l, i) => {
+        const ride = l.k === 'ride' || l.k === 'bus', w = ride ? l.wait + l.min : l.min;
+        if (!ride) return <span key={i} className="h-[6px] rounded-full bg-[var(--line)]" style={{ flex: `${w} 1 0` }} />;
+        const [bg, fg] = rideColor(l);
+        return (
+          <span key={i} className="relative h-[20px] rounded-full" style={{ flex: `${w} 1 0`, minWidth: 26, background: bg }}>
+            <BarMark l={l} />
+            {w >= 7 && <span className="absolute inset-0 pl-6 grid place-items-center text-[12px] font-bold leading-none num" style={{ color: fg }}>{mins(w)}분</span>}
+          </span>
+        );
+      })}
+    </div>
+  );
+}
+// 혼잡도: 색 칸에 단계 글자를 얹고 옆에 %
+function CrowdPill({ v }) {
+  const c = CROWD[crowdLv(v)];
+  return <span className="inline-flex items-center gap-1 whitespace-nowrap"><span className="inline-grid place-items-center h-[20px] px-1.5 rounded-[4px] text-[12px] font-bold leading-none" style={{ background: c.c, color: c.ink }}>{c.t}</span><span className="num text-sub">{Math.round(v)}%</span></span>;
+}
+// 정차역 목록: 역마다 떠나는 시각과 그때 열차 혼잡도. 역 사이 선은 그 역 → 다음 역 구간의 혼잡도 색
+function StopList({ l, board, day }) {
+  const T = legTimes(l, board), last = l.st.length - 1, lc = LINE[l.line].color;
+  const vals = l.st.slice(0, -1).map((s, i) => crowdAt(l.line, s, l.st[i + 1], T[i], day));
+  const any = vals.some(v => v != null);
+  return (
+    <details className="mt-2.5 text-[14px]" open={any}>
+      <summary className="cursor-pointer select-none w-fit inline-flex items-center gap-0.5 text-sub num">{l.n}개 역 이동 {l.offN === l.n ? '' : '약 '}{mins(l.min)}분<Ico n="down" size={16} className="chev text-faint" /></summary>
+      <ol className="mt-1.5 max-w-[340px]">
+        {l.st.map((s, i) => {
+          const v = i < last ? vals[i] : null, end = i === 0 || i === last;
+          return (
+            <li key={i} className="grid grid-cols-[14px_44px_minmax(0,1fr)_auto] items-center gap-x-2 h-8">
+              <span className="relative self-stretch" aria-hidden="true">
+                {i < last && <span className="absolute left-1/2 -translate-x-1/2 top-1/2 h-full w-[5px]" style={{ background: v == null ? 'var(--line)' : CROWD[crowdLv(v)].c }} />}
+                <span className={`absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[var(--panel)] ${end ? 'w-3.5 h-3.5 border-[3px]' : 'w-3 h-3 border-[2.5px]'}`} style={{ borderColor: lc }} />
+              </span>
+              <span className="num text-[13px] text-sub">{hm(T[i])}</span>
+              <span className={`truncate ${end ? 'font-bold' : ''} text-ink`}>{ST[s].name}</span>
+              <span className="text-[13px]">{i === last ? <span className="text-sub">하차</span> : v == null ? <span className="text-faint">–</span> : <CrowdPill v={v} />}</span>
+            </li>
+          );
+        })}
+      </ol>
+    </details>
+  );
+}
+// 같은 경로로 출발 시각만 바꿨을 때 열차가 얼마나 붐비는지: 30분 전 ~ 1시간 뒤, 10분 간격
+const SHIFTS = [-30, -20, -10, 0, 10, 20, 30, 40, 50, 60];
+function DepartStrip({ r, depMin, day, onPick }) {
+  const cols = SHIFTS.map(o => ({ o, e: crowdExposure(r, depMin + o, day) }));
+  const cur = cols.find(c => c.o === 0).e;
+  if (!cur) return null;
+  // 추천: 한 단계 덜 붐비는 가장 가까운 시각. 없으면 15%p 이상 줄어드는 가장 가까운 시각. 이미 여유면 추천하지 않는다
+  const near = ok => cols.filter(c => c.o !== 0 && c.e && ok(c.e.max.v)).sort((a, b) => Math.abs(a.o) - Math.abs(b.o) || a.e.max.v - b.e.max.v)[0] || null;
+  const better = crowdLv(cur.max.v) === 0 ? null : near(v => crowdLv(v) < crowdLv(cur.max.v)) || near(v => v <= cur.max.v - 15);
+  const m = cur.max;
+  return (
+    <section className="mx-4 mb-3 rounded-[10px] bg-soft px-3.5 pt-3 pb-2.5" aria-label="출발 시각별 열차 혼잡도">
+      <div className="flex items-baseline gap-2">
+        <h3 className="text-[15px] font-bold">덜 붐비는 출발 시각</h3>
+        <span className="ml-auto text-[12px] text-faint">같은 경로 · {DAY_TXT[day]} 평균</span>
+      </div>
+      <p className="mt-1.5 text-[14px] leading-snug">
+        {better
+          ? <><b>{Math.abs(better.o)}분 {better.o > 0 ? '늦게' : '일찍'}</b> {hm(depMin + better.o)}에 출발하면 가장 붐비는 구간이 <span className="num">{Math.round(m.v)}%</span> → <b className="num">{Math.round(better.e.max.v)}%</b>로 줄어듭니다.{better.e.busy < cur.busy ? <> 붐비는 열차 <span className="num">{mins(cur.busy)}분 → {Math.round(better.e.busy)}분</span>.</> : null}</>
+          : crowdLv(m.v) >= 2 ? '앞뒤 시간대도 비슷하게 붐빕니다. 지금 출발이 가장 나은 편입니다.' : '지금 출발해도 붐비지 않습니다.'}
+      </p>
+      <div className="mt-3 grid grid-cols-10 gap-1 items-end h-[58px]" role="list">
+        {cols.map(c => {
+          const v = c.e ? c.e.max.v : null, sel = c.o === 0, rec = better && c.o === better.o;
+          return (
+            <button key={c.o} type="button" role="listitem" disabled={!c.e} onClick={() => onPick(depMin + c.o)}
+              title={c.e ? `${hm(depMin + c.o)} 출발: 최고 ${CROWD[crowdLv(v)].t} ${Math.round(v)}%, 붐비는 열차 ${Math.round(c.e.busy)}분` : `${hm(depMin + c.o)} 자료 없음`}
+              aria-label={c.e ? `${hm(depMin + c.o)} 출발, 최고 혼잡도 ${Math.round(v)}%` : `${hm(depMin + c.o)} 자료 없음`}
+              className="relative h-full flex flex-col justify-end items-stretch group">
+              {rec && <span className="absolute -top-0.5 left-1/2 -translate-x-1/2 w-1.5 h-1.5 rounded-full bg-[var(--ink)]" />}
+              <span className={`block rounded-[3px] ${sel ? 'ring-2 ring-[var(--ink)] ring-offset-1 ring-offset-[var(--soft)]' : 'group-hover:opacity-80'}`}
+                style={{ height: v == null ? 3 : 6 + 44 * Math.max(0, Math.min(170, v) - 40) / 130, background: v == null ? 'var(--line)' : CROWD[crowdLv(v)].c }} />
+            </button>
+          );
+        })}
+      </div>
+      <div className="mt-1 grid grid-cols-10 gap-1 text-center text-[11px] num">
+        {cols.map(c => <span key={c.o} className={c.o === 0 ? 'font-bold text-ink' : better && c.o === better.o ? 'font-bold text-ink' : 'text-faint'}>{hm(depMin + c.o).replace(/^0/, '')}</span>)}
+      </div>
+      <p className="mt-2 text-[13px] text-sub num">가장 붐비는 곳 {ST[m.a].name}→{ST[m.b].name}: 한 칸에 약 {perCar(m.v)}명 (좌석 {SEATS}석{perCar(m.v) > SEATS ? `, 서서 가는 사람 약 ${perCar(m.v) - SEATS}명` : ''})</p>
+    </section>
+  );
+}
+function CongBar({ cg }) {
+  const tot = cg.cnt[0] + cg.cnt[1] + cg.cnt[2] || 1;
+  return (
+    <div className="mt-2 flex items-center gap-2 text-[13px] text-sub num">
+      <span className="shrink-0">도로{cg.rt ? ' 실시간' : ''}</span>
+      <span className="flex h-[6px] w-[90px] rounded-full overflow-hidden bg-soft" aria-hidden="true">
+        {cg.cnt.map((v, i) => v > 0 ? <span key={i} style={{ flex: `${v} 1 0`, background: CONG[i].c }} /> : null)}
+      </span>
+      <span className="meta">{cg.cnt.map((v, i) => v > 0 ? <span key={i}>{CONG[i].t} {Math.round(v / tot * 100)}%</span> : null)}</span>
+    </div>
+  );
+}
+
+function EndpointInput({ id, label, dotCls, value, onChange, onFocusMap, onGeo, recent }) {
+  const [text, setText] = useState(value ? value.label : '');
+  const [open, setOpen] = useState(false);
+  const [hi, setHi] = useState(0);
+  const cur = useRef(value); cur.current = value;
+  useEffect(() => { setText(value ? value.label : ''); }, [value]);
+  const sugg = useMemo(() => open ? searchStations(text === (value && value.label) ? '' : text) : [], [text, open, value]);
+  const items = sugg.length ? sugg.map(s => ({ t: 'st', s })) : [...(onGeo ? [{ t: 'geo' }] : []), ...(recent || []).map(n => ({ t: 'recent', n })), { t: 'map' }];
+  const choose = it => {
+    if (!it) return;
+    if (it.t === 'st') onChange(ptOfStation(it.s.i));
+    else if (it.t === 'recent') { const p = byName(it.n); if (p) onChange(p); }
+    else if (it.t === 'map') onFocusMap();
+    else if (it.t === 'geo') onGeo();
+    setOpen(false);
+  };
+  return (
+    <div className="relative">
+      <label htmlFor={id} className="flex items-center gap-2.5 h-12 px-3">
+        <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${dotCls}`} />
+        <span className="sr-only">{label}</span>
+        <input id={id} value={text} autoComplete="off" placeholder={label + '지 검색'}
+          onChange={e => { setText(e.target.value); setOpen(true); setHi(0); }}
+          onFocus={e => { setOpen(true); e.target.select(); }}
+          onBlur={() => setTimeout(() => { setOpen(false); setText(cur.current ? cur.current.label : ''); }, 150)}
+          onKeyDown={e => {
+            if (e.key === 'ArrowDown') { e.preventDefault(); setHi(h => Math.min(items.length - 1, h + 1)); }
+            else if (e.key === 'ArrowUp') { e.preventDefault(); setHi(h => Math.max(0, h - 1)); }
+            else if (e.key === 'Enter') { e.preventDefault(); choose(items[hi]); e.target.blur(); }
+            else if (e.key === 'Escape') { setOpen(false); e.target.blur(); }
+          }}
+          className="flex-1 bg-transparent outline-none text-[17px] font-bold placeholder:font-normal placeholder:text-faint" />
+      </label>
+      {open && (
+        <ul role="listbox" className="absolute left-0 right-0 top-full z-30 mt-1 bg-panel border border-line rounded-lg shadow-lg py-1 max-h-[320px] overflow-auto">
+          {items.map((it, i) => (
+            <li key={i} role="option" aria-selected={i === hi}>
+              <button type="button" onMouseDown={e => e.preventDefault()} onClick={() => choose(it)} onMouseEnter={() => setHi(i)}
+                className={`w-full flex items-center gap-2 px-3 h-11 text-left text-[15px] ${i === hi ? 'bg-soft' : ''}`}>
+                {it.t === 'st' && <><Ico n="train" size={16} className="text-faint" /><span className="font-semibold truncate">{stName(it.s.i)}</span><span className="ml-auto flex gap-0.5 shrink-0">{it.s.lines.map(l => <Chip key={l} id={l} />)}</span></>}
+                {it.t === 'geo' && <><Ico n="locate" size={16} className="text-ink" /><span>현재 위치</span></>}
+                {it.t === 'recent' && <><Ico n="clock" size={16} className="text-faint" /><span className="truncate">{it.n}</span></>}
+                {it.t === 'map' && <><Ico n="pin" size={16} className="text-faint" /><span>지도에서 선택</span></>}
+              </button>
+            </li>
+          ))}
+          {!items.length && <li className="px-3 py-3 text-[14px] text-sub">검색 결과가 없습니다</li>}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function RouteItem({ r, max, depMin, selected, onSelect, tags, from, to, ctx, ex }) {
+  const f = r.rides[0];
+  return (
+    <li className="border-b border-line">
+      <button type="button" onClick={onSelect} aria-expanded={selected}
+        className={`w-full text-left px-4 pt-4 pb-3.5 relative ${selected ? '' : 'hover:bg-soft'}`}>
+        {selected && <span className="absolute left-0 top-0 bottom-0 w-1 bg-acc" aria-hidden="true" />}
+        {tags.length > 0 && <div className="mb-1.5 flex gap-1">{tags.map(t => <span key={t} className="inline-flex items-center h-[22px] px-2 rounded-[4px] bg-acc text-[#1A1A1A] text-[12px] font-bold">{t}</span>)}</div>}
+        <div className="flex items-baseline gap-2.5 flex-wrap">
+          <span className="num text-[30px] font-bold leading-none tracking-[-0.03em]">{mins(r.total)}<span className="text-[19px] ml-0.5">분</span></span>
+          <span className="text-[14px] text-sub num">{hm(depMin)} ~ {hm(depMin + r.total)}</span>
+        </div>
+        <div className="mt-2 text-[14px] text-sub num meta">
+          {r.rides.length ? <span>환승 {r.xfers}회</span> : <span>걸어서 이동</span>}
+          <span>도보 {mins(r.walk)}분</span>
+          {r.rides.length > 0 && <span>대기 {mins(r.wait)}분</span>}
+        </div>
+        {ex && (
+          <div className="mt-1.5 text-[14px] num meta" title="붐비는 열차: 혼잡도 130% 이상(주의·혼잡)인 열차에 타고 있는 시간">
+            {ex.busy >= 0.5 ? <span className="font-bold">붐비는 열차 {Math.round(ex.busy)}분</span> : <span className="font-bold">붐비는 열차 없음</span>}
+            <span className="inline-flex items-center gap-1 text-sub">최고&nbsp;<CrowdPill v={ex.max.v} /></span>
+          </div>
+        )}
+        <Bar r={r} max={max} />
+        {f && (
+          <div className="mt-3 flex items-center gap-1 flex-wrap text-[14px]">
+            {r.rides.map((x, i) => (
+              <React.Fragment key={i}>
+                {i > 0 && <Ico n="right" size={14} className="text-faint mx-0.5" />}
+                <span className="inline-flex items-center gap-1"><RideChip l={x} /><span className="font-semibold">{rideFrom(x)}</span></span>
+              </React.Fragment>
+            ))}
+          </div>
+        )}
+        {f && (
+          <div className="mt-1.5 text-[14px] num meta">
+            {f.rt != null
+              ? <><span className="text-green font-bold">{rideFrom(f)}{f.k === 'bus' ? '' : '역'} {Math.round(f.rt)}분 후 도착</span><span className="text-green">실시간</span></>
+              : <><span className="text-sub">{rideFrom(f)}{f.k === 'bus' ? '' : '역'} 대기 약 {mins(f.wait)}분</span><span className="text-sub">배차 {Math.round(f.hw)}분</span></>}
+          </div>
+        )}
+      </button>
+      <div className={`acc ${selected ? 'on' : ''}`}><div>{selected && <Steps r={r} depMin={depMin} from={from} to={to} ctx={ctx} />}</div></div>
+    </li>
+  );
+}
+
+function walkText(l, from, to) {
+  const A = placeName(l.a, from, to), B = placeName(l.b, from, to);
+  if (l.m < 1 && (l.acc || l.egr)) return { title: `역 안 이동 ${mins(l.min)}분`, sub: l.acc && l.egr ? `${A} 갈아타기` : l.acc ? `${B} 승강장까지` : `${A} 출구까지` };
+  return { title: `도보 ${mins(l.min)}분`, sub: `${B}까지${l.m >= 1 ? ' ' + meters(l.m) : ''}` };
+}
+// 타는 구간 한 줄: 시각 | 노선색 세로선 | 내용
+function RideRow({ time, color, children }) {
+  return (
+    <li className="grid grid-cols-[46px_22px_minmax(0,1fr)] gap-x-2">
+      <span className="text-[14px] font-semibold text-ink num pt-[3px]">{hm(time)}</span>
+      <span className="relative flex justify-center"><span className="absolute top-1 bottom-0 w-[6px] rounded-full" style={{ background: color }} /><span className="relative mt-[4px] w-4 h-4 rounded-full border-[3.5px] bg-[var(--panel)]" style={{ borderColor: color }} /></span>
+      <div className="pb-5">{children}</div>
+    </li>
+  );
+}
+function Steps({ r, depMin, from, to, ctx }) {
+  let t = depMin;
+  const rows = [];
+  r.legs.forEach((l, i) => {
+    const start = t;
+    if (l.k === 'walk') {
+      t += l.min;
+      const w = walkText(l, from, to);
+      rows.push(<Row key={i} time={start} icon="walk" title={w.title} sub={w.sub} />);
+    } else if (l.k === 'xfer') {
+      t += l.min;
+      rows.push(<Row key={i} time={start} icon="xfer" tone="xfer" title={`${ST[l.c].name}역 환승 ${l.off ? '' : '약 '}${mins(l.min)}분`}
+        sub={l.same ? `${LINE[l.a].name} 반대 방면으로` : `${LINE[l.a].name} → ${LINE[l.b].name}${l.m ? ', 통로 ' + l.m + 'm' : ''}`} />);
+    } else if (l.k === 'bus') {
+      const board = t + l.wait; t = board + l.min;
+      const b = BR[l.r], col = BTYPE[b.type].c, cg = legCong(l, ctx.sp, ctx.rtSp);
+      rows.push(
+        <RideRow key={i} time={board} color={col}>
+          <div className="flex items-center gap-1.5 flex-wrap"><BusChip r={b} /><span className="text-[17px] font-bold">{stopNm(l.stops[0])}</span><span className="text-sub text-[14px]">{busDir(l)}</span></div>
+          <div className="mt-1 text-[14px] text-sub num meta">
+            <span>{RG_TXT[b.rg]} {BTYPE[b.type].t}</span>
+            {l.rt != null ? <span className="text-green font-bold">{Math.round(l.rt)}분 후 도착</span> : <span>대기 약 {mins(l.wait)}분</span>}
+            <span>배차 {b.hwSrc ? '약 ' : ''}{Math.round(l.hw)}분</span>
+          </div>
+          {cg && <CongBar cg={cg} />}
+          <details className="mt-2.5 text-[14px]">
+            <summary className="cursor-pointer select-none w-fit inline-flex items-center gap-0.5 text-sub num">{l.n}개 정류장 이동 약 {mins(l.min)}분<Ico n="down" size={16} className="chev text-faint" /></summary>
+            <ol className="mt-1.5 ml-[5px] border-l-[3px] pl-3" style={{ borderColor: col }}>
+              {l.stops.map((s, j) => <li key={j} className={`h-7 flex items-center truncate ${j === 0 || j === l.stops.length - 1 ? 'font-bold text-ink' : 'text-sub'}`}>{stopNm(s)}</li>)}
+            </ol>
+          </details>
+          <div className="mt-2.5 text-[16px] font-bold">{stopNm(l.stops[l.stops.length - 1])} 하차 <span className="text-sub font-normal num">{hm(t)}</span></div>
+        </RideRow>
+      );
+    } else {
+      const board = t + l.wait; t = board + l.min;
+      rows.push(
+        <RideRow key={i} time={board} color={LINE[l.line].color}>
+          <div className="flex items-center gap-1.5 flex-wrap"><Chip id={l.line} /><span className="text-[17px] font-bold">{ST[l.st[0]].name}역</span><span className="text-sub text-[14px]">{dirLabel(l)}</span></div>
+          <div className="mt-1 text-[14px] text-sub num meta">
+            {l.rt != null ? <span className="text-green font-bold">{Math.round(l.rt)}분 후 도착</span> : <span>대기 약 {mins(l.wait)}분</span>}
+            <span>배차 {Math.round(l.hw)}분</span>
+          </div>
+          <StopList l={l} board={board} day={ctx.day} />
+          <div className="mt-2.5 text-[16px] font-bold">{ST[l.st[l.st.length - 1]].name}역 하차 <span className="text-sub font-normal num">{hm(t)}</span></div>
+        </RideRow>
+      );
+    }
+  });
+  return (
+    <>
+    <DepartStrip r={r} depMin={depMin} day={ctx.day} onPick={ctx.pickDep} />
+    <ol className="px-4 pt-1 pb-4">
+      {rows}
+      <li className="grid grid-cols-[46px_22px_minmax(0,1fr)] gap-x-2 items-center"><span className="text-[14px] font-bold num">{hm(depMin + r.total)}</span><span className="flex justify-center"><Ico n="pin" size={20} className="text-red" /></span><span className="text-[17px] font-bold">도착</span></li>
+    </ol>
+    </>
+  );
+}
+function Row({ time, icon, tone, title, sub }) {
+  return (
+    <li className="grid grid-cols-[46px_22px_minmax(0,1fr)] gap-x-2">
+      <span className="text-[14px] font-semibold text-ink num pt-[2px]">{hm(time)}</span>
+      <span className="relative flex justify-center"><span className="absolute top-7 bottom-1 border-l-2 border-dotted border-[var(--faint)]" /><span className={`relative grid place-items-center w-[22px] h-[22px] rounded-full ${tone === 'xfer' ? 'bg-acc text-[#1A1A1A]' : 'bg-soft text-ink'}`}><Ico n={icon} size={14} /></span></span>
+      <div className="pb-5"><div className="text-[15px] font-bold">{title}</div><div className="mt-0.5 text-[14px] text-sub num">{sub}</div></div>
+    </li>
+  );
+}
+
+/* ───────── 지도 ───────── */
+const LAT0 = 37.55, LNG0 = 126.99, KX = 111.32 * Math.cos(rad(LAT0)), KY = 110.57;
+const px = lng => (lng - LNG0) * KX, py = lat => -(lat - LAT0) * KY;
+const SEQ_PTS = SEQ.map(q => { const pts = q.sts.map(c => [px(ST[c].lng), py(ST[c].lat)]); if (q.loop) pts.push(pts[0]); return pts; });
+const TL_PTS = TRF.links.map(l => { let la = 0, ln = 0; const p = []; for (let i = 0; i < l[2].length; i += 2) { la += l[2][i]; ln += l[2][i + 1]; p.push(px(ln / 1e5).toFixed(3) + ',' + py(la / 1e5).toFixed(3)); } return p.join(' '); });
+// 도로 소통 층: 확대와 상관없이 같은 굵기 (non-scaling-stroke) 라서 화면을 움직여도 다시 그리지 않는다
+const TrafficLayer = React.memo(function TrafficLayer({ sp, rtSp, dim }) {
+  return (
+    <g opacity={dim ? 0.45 : 0.9}>
+      {TL_PTS.map((p, i) => {
+        const c = congestion(TL_F[i], rtSp && rtSp.has(i) ? rtSp.get(i) : sp[i]);
+        return c < 0 ? null : <polyline key={i} points={p} fill="none" stroke={CONG[c].c} strokeWidth={TL_F[i] <= 1 ? 2.6 : 1.7} vectorEffect="non-scaling-stroke" strokeLinecap="round" strokeLinejoin="round" />;
+      })}
+    </g>
+  );
+});
+
+function MapView({ route, from, to, onSet, fitKey, pickFor, onCancelPick, traffic, onTraffic, ctx }) {
+  const wrap = useRef(null), svgRef = useRef(null);
+  const [size, setSize] = useState({ w: 800, h: 500 });
+  const [view, setView] = useState({ cx: px(127.0), cy: py(37.53), w: 70 });
+  const [pop, setPop] = useState(null);
+  const ptrs = useRef(new Map()), gest = useRef(null);
+  useEffect(() => { const ro = new ResizeObserver(([e]) => setSize({ w: e.contentRect.width, h: e.contentRect.height })); ro.observe(wrap.current); return () => ro.disconnect(); }, []);
+  const fit = useCallback(() => {
+    const pts = [];
+    if (route) route.legs.forEach(l => { if (l.st) l.st.forEach(c => pts.push([px(ST[c].lng), py(ST[c].lat)])); if (l.stops) l.stops.forEach(s => pts.push([px(SLNG[s]), py(SLAT[s])])); });
+    [from, to].forEach(p => p && pts.push([px(p.lng), py(p.lat)]));
+    if (!pts.length) return;
+    const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+    const bw = Math.max(0.5, Math.max(...xs) - Math.min(...xs)), bh = Math.max(0.5, Math.max(...ys) - Math.min(...ys));
+    // 오른쪽 확대 버튼, 아래쪽 안내 문구를 피해서 맞춘다 (px)
+    const pl = 36, pr = 104, pt = 36, pb = 56;
+    const kk = Math.min((size.w - pl - pr) / bw, (size.h - pt - pb) / bh);
+    const w = Math.max(3, size.w / kk), k2 = size.w / w;
+    setView({ cx: (Math.max(...xs) + Math.min(...xs)) / 2 + (pr - pl) / 2 / k2, cy: (Math.max(...ys) + Math.min(...ys)) / 2 + (pb - pt) / 2 / k2, w });
+  }, [route, from, to, size.w, size.h]);
+  useEffect(() => { fit(); setPop(null); }, [fitKey, size.w > 0 && size.h > 0 ? Math.round(size.w / 50) : 0]);
+
+  const k = size.w / view.w, vh = size.h / k;
+  const vb = [view.cx - view.w / 2, view.cy - vh / 2, view.w, vh];
+  const toKm = (cx, cy) => { const r = svgRef.current.getBoundingClientRect(); return [vb[0] + (cx - r.left) / k, vb[1] + (cy - r.top) / k]; };
+  const zoomAt = (f, cx, cy) => setView(v => { const nw = Math.min(160, Math.max(1.2, v.w / f)); if (cx == null) return { ...v, w: nw }; const [x, y] = toKm(cx, cy); return { cx: x - (x - v.cx) * nw / v.w, cy: y - (y - v.cy) * nw / v.w, w: nw }; });
+  useEffect(() => {
+    const el = svgRef.current;
+    const onWheel = e => { e.preventDefault(); zoomAt(e.deltaY < 0 ? 1.25 : 0.8, e.clientX, e.clientY); };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  });
+  const onDown = e => { svgRef.current.setPointerCapture(e.pointerId); ptrs.current.set(e.pointerId, [e.clientX, e.clientY]); gest.current = { x: e.clientX, y: e.clientY, t: Date.now(), moved: false, view, dist: null }; };
+  const onMove = e => {
+    if (!ptrs.current.has(e.pointerId)) return;
+    ptrs.current.set(e.pointerId, [e.clientX, e.clientY]);
+    const g = gest.current; if (!g) return;
+    const pts = [...ptrs.current.values()];
+    if (pts.length === 2) {
+      const d = Math.hypot(pts[0][0] - pts[1][0], pts[0][1] - pts[1][1]);
+      if (!g.dist) { g.dist = d; g.w0 = view.w; }
+      g.moved = true; setView(v => ({ ...v, w: Math.min(160, Math.max(1.2, g.w0 * g.dist / d)) }));
+      return;
+    }
+    const dx = e.clientX - g.x, dy = e.clientY - g.y;
+    if (Math.hypot(dx, dy) > 6) g.moved = true;
+    if (g.moved && !g.dist) setView({ ...g.view, cx: g.view.cx - dx / k, cy: g.view.cy - dy / k });
+  };
+  const onUp = e => {
+    const g = gest.current; ptrs.current.delete(e.pointerId);
+    if (ptrs.current.size) return;
+    gest.current = null;
+    if (!g || g.moved) return;
+    const [x, y] = toKm(e.clientX, e.clientY);
+    let hit = null, hd = 14 / k;
+    ST.forEach(s => { const d = Math.hypot(px(s.lng) - x, py(s.lat) - y); if (d < hd) { hd = d; hit = s; } });
+    const r = wrap.current.getBoundingClientRect();
+    const lat = -y / KY + LAT0, lng = x / KX + LNG0;
+    if (pickFor) { onSet(pickFor, hit ? ptOfStation(hit.i) : { kind: 'pt', lat, lng, ...pointLabel(lat, lng) }); setPop(null); return; }
+    setPop({ x: e.clientX - r.left, y: e.clientY - r.top, pt: hit ? ptOfStation(hit.i) : { kind: 'pt', lat, lng, ...pointLabel(lat, lng) }, st: hit });
+  };
+
+  const inView = (x, y) => x > vb[0] - 1 && x < vb[0] + vb[2] + 1 && y > vb[1] - 1 && y < vb[1] + vb[3] + 1;
+  const sw = v => v / k;
+  const routeSt = new Set(); const keySt = new Set();
+  const subRides = route ? route.rides.filter(l => l.k === 'ride') : [], busRides = route ? route.rides.filter(l => l.k === 'bus') : [];
+  subRides.forEach(l => { l.st.forEach(c => routeSt.add(c)); keySt.add(l.st[0]); keySt.add(l.st[l.st.length - 1]); });
+  const keyStops = new Map(); busRides.forEach(l => { keyStops.set(l.stops[0], l); keyStops.set(l.stops[l.stops.length - 1], l); });
+  const showAll = k > 55, showXfer = k > 16;
+  const walkLines = [];
+  if (route) route.legs.forEach(l => {
+    if (l.k !== 'walk') return;
+    const A = placeLL(l.a, from, to), B = placeLL(l.b, from, to);
+    if (A && B) walkLines.push([px(A.lng), py(A.lat), px(B.lng), py(B.lat)]);
+  });
+
+  return (
+    <div ref={wrap} className="mapwrap">
+      <svg ref={svgRef} viewBox={vb.join(' ')} preserveAspectRatio="xMidYMid meet" role="img" aria-label="수도권 전철 노선도"
+        onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}>
+        <rect x={vb[0]} y={vb[1]} width={vb[2]} height={vb[3]} fill="var(--map)" />
+        {traffic && <TrafficLayer sp={ctx.sp} rtSp={ctx.rtSp} dim={!!route} />}
+        {SEQ_PTS.map((pts, i) => <polyline key={i} points={pts.map(p => p.join(',')).join(' ')} fill="none" stroke={LINE[SEQ[i].line].color} strokeWidth={sw(route ? 2 : 3.2)} strokeLinejoin="round" strokeLinecap="round" opacity={route ? 0.22 : traffic ? 0.55 : 1} />)}
+        {ST.map(s => { const x = px(s.lng), y = py(s.lat); if (!inView(x, y)) return null; const multi = s.lines.length > 1; if (!(showAll || (showXfer && multi) || multi && k > 6)) return null; return <circle key={s.i} cx={x} cy={y} r={sw(multi ? 3.2 : 2.2)} fill="var(--mapdot)" stroke={multi ? 'var(--ink)' : LINE[s.lines[0]].color} strokeWidth={sw(1.2)} opacity={route && !routeSt.has(s.i) ? 0.5 : 1} />; })}
+        {walkLines.map((w, i) => <line key={'w' + i} x1={w[0]} y1={w[1]} x2={w[2]} y2={w[3]} stroke="var(--ink)" strokeWidth={sw(3)} strokeDasharray={`${sw(1)} ${sw(6)}`} strokeLinecap="round" />)}
+        {subRides.map((l, i) => { const pts = l.st.map(c => `${px(ST[c].lng)},${py(ST[c].lat)}`).join(' '); return <g key={'r' + i}><polyline points={pts} fill="none" stroke="var(--panel)" strokeWidth={sw(12)} strokeLinejoin="round" strokeLinecap="round" /><polyline points={pts} fill="none" stroke={LINE[l.line].color} strokeWidth={sw(7)} strokeLinejoin="round" strokeLinecap="round" /></g>; })}
+        {busRides.map((l, i) => { const pts = l.stops.map(s => `${px(SLNG[s])},${py(SLAT[s])}`).join(' '), c = BTYPE[BR[l.r].type].c; return <g key={'b' + i}><polyline points={pts} fill="none" stroke="var(--panel)" strokeWidth={sw(11)} strokeLinejoin="round" strokeLinecap="round" /><polyline points={pts} fill="none" stroke={c} strokeWidth={sw(6)} strokeLinejoin="round" strokeLinecap="round" /></g>; })}
+        {subRides.map((l, i) => l.st.map((c, j) => <circle key={`rs${i}-${j}`} cx={px(ST[c].lng)} cy={py(ST[c].lat)} r={sw(j === 0 || j === l.st.length - 1 ? 5.5 : 2.4)} fill="var(--mapdot)" stroke={LINE[l.line].color} strokeWidth={sw(j === 0 || j === l.st.length - 1 ? 3 : 1.4)} />))}
+        {busRides.map((l, i) => l.stops.map((s, j) => { const end = j === 0 || j === l.stops.length - 1; if (!end && k < 40) return null; return <rect key={`bs${i}-${j}`} x={px(SLNG[s]) - sw(end ? 4 : 1.8)} y={py(SLAT[s]) - sw(end ? 4 : 1.8)} width={sw(end ? 8 : 3.6)} height={sw(end ? 8 : 3.6)} rx={sw(end ? 2 : 1)} fill="var(--mapdot)" stroke={BTYPE[BR[l.r].type].c} strokeWidth={sw(end ? 2.5 : 1.2)} />; }))}
+        {[...keyStops.keys()].map(s => <text key={'bt' + s} x={px(SLNG[s]) + sw(7)} y={py(SLAT[s]) + sw(4)} className="lbl" fontSize={sw(14)} strokeWidth={sw(4)}>{stopNm(s)}</text>)}
+        {ST.map(s => { const x = px(s.lng), y = py(s.lat); if (!inView(x, y)) return null; const key = keySt.has(s.i); const show = key || (showAll && (!route || routeSt.has(s.i) || k > 90)) || (showXfer && s.lines.length > 1 && !route); if (!show) return null; return <text key={'t' + s.i} x={x + sw(7)} y={y + sw(4)} className="lbl" fontSize={sw(key ? 14.5 : 12.5)} strokeWidth={sw(4)}>{s.name}</text>; })}
+        {[[from, '출발', '#1A1A1A'], [to, '도착', '#E2231A']].map(([p, t, c]) => p && (
+          <g key={t} transform={`translate(${px(p.lng)},${py(p.lat)})`}>
+            <path d={`M0 0 L${sw(-5)} ${sw(-9)} H${sw(-15)} a${sw(4)} ${sw(4)} 0 0 1 ${sw(-4)} ${sw(-4)} V${sw(-27)} a${sw(4)} ${sw(4)} 0 0 1 ${sw(4)} ${sw(-4)} H${sw(15)} a${sw(4)} ${sw(4)} 0 0 1 ${sw(4)} ${sw(4)} V${sw(-13)} a${sw(4)} ${sw(4)} 0 0 1 ${sw(-4)} ${sw(4)} H${sw(5)} Z`} fill={c} stroke="#fff" strokeWidth={sw(1.5)} strokeLinejoin="round" />
+            <text y={sw(-16.5)} textAnchor="middle" fontSize={sw(11)} fill="#fff" fontWeight="700">{t}</text>
+          </g>
+        ))}
+      </svg>
+      <div className="absolute right-3 top-3 flex flex-col items-end gap-2">
+        <div className="flex flex-col rounded-[6px] bg-panel shadow-[0_1px_4px_rgba(0,0,0,.18)] overflow-hidden">
+          <button type="button" aria-label="지도 확대" onClick={() => zoomAt(1.5)} className="w-10 h-10 grid place-items-center hover:bg-soft"><Ico n="plus" size={18} /></button>
+          <button type="button" aria-label="지도 축소" onClick={() => zoomAt(1 / 1.5)} className="w-10 h-10 grid place-items-center border-t border-line hover:bg-soft"><Ico n="minus" size={18} /></button>
+        </div>
+        <button type="button" aria-label="경로에 맞추기" onClick={fit} className="w-10 h-10 grid place-items-center rounded-[6px] bg-panel shadow-[0_1px_4px_rgba(0,0,0,.18)] hover:bg-soft"><Ico n="fit" size={18} /></button>
+        <button type="button" aria-pressed={traffic} onClick={onTraffic}
+          className={`w-10 h-10 flex flex-col items-center justify-center gap-[3px] rounded-[6px] shadow-[0_1px_4px_rgba(0,0,0,.18)] text-[12px] font-bold ${traffic ? 'bg-ink text-[var(--panel)]' : 'bg-panel hover:bg-soft'}`}>
+          교통<span className="flex gap-[2px]" aria-hidden="true">{CONG.map(c => <span key={c.t} className="w-[6px] h-[3px] rounded-full" style={{ background: c.c }} />)}</span>
+        </button>
+      </div>
+      {traffic && (
+        <div className="absolute left-3 bottom-3 flex items-center gap-2.5 rounded-[6px] bg-panel shadow-[0_1px_4px_rgba(0,0,0,.18)] px-2.5 h-8 text-[12px] text-sub pointer-events-none num">
+          {CONG.map(c => <span key={c.t} className="inline-flex items-center gap-1"><span className="w-3 h-[3px] rounded-full" style={{ background: c.c }} />{c.t}</span>)}
+          <span className="text-faint">{ctx.rtSp ? '경로 위 실시간' : '서울 ' + ctx.label}</span>
+        </div>
+      )}
+      {pickFor && (
+        <div className="absolute left-1/2 top-3 -translate-x-1/2 h-9 pl-3.5 pr-1 inline-flex items-center gap-2 rounded-full bg-ink text-[var(--panel)] text-[13px] font-semibold shadow-lg whitespace-nowrap">
+          지도에서 {pickFor === 'from' ? '출발지' : '도착지'}를 선택하세요
+          <button type="button" onClick={onCancelPick} className="h-7 px-2.5 rounded-full" style={{ background: 'color-mix(in srgb, currentColor 16%, transparent)' }}>취소</button>
+        </div>
+      )}
+      {pop && (
+        <div className="absolute z-20 w-[220px] bg-panel border border-line rounded-lg shadow-lg p-3" style={{ left: Math.min(Math.max(8, pop.x - 110), size.w - 228), top: pop.y + 14 > size.h - 120 ? pop.y - 124 : pop.y + 14 }}>
+          <div className="flex items-start gap-2">
+            <div className="flex-1">
+              <div className="text-[15px] font-bold leading-snug">{pop.st ? stName(pop.st.i) : '선택한 위치'}</div>
+              <div className="mt-1 text-[13px] text-sub">{pop.st ? <span className="inline-flex gap-0.5">{pop.st.lines.map(l => <Chip key={l} id={l} />)}</span> : pop.pt.label}</div>
+            </div>
+            <button type="button" aria-label="닫기" onClick={() => setPop(null)} className="w-7 h-7 -mr-1 -mt-1 grid place-items-center text-faint"><Ico n="close" size={15} /></button>
+          </div>
+          <div className="mt-2.5 grid grid-cols-2 gap-1.5">
+            <button type="button" onClick={() => { onSet('from', pop.pt); setPop(null); }} className="h-10 rounded-md border border-line text-[14px] font-bold hover:border-ink">출발</button>
+            <button type="button" onClick={() => { onSet('to', pop.pt); setPop(null); }} className="h-10 rounded-md bg-ink text-[var(--panel)] text-[14px] font-bold">도착</button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ───────── 앱 ───────── */
+const SORTS = [
+  { k: 'time', t: '최소시간', f: (a, b) => a.total - b.total },
+  { k: 'xfer', t: '최소환승', f: (a, b) => a.xfers - b.xfers || a.total - b.total },
+  { k: 'walk', t: '최소도보', f: (a, b) => a.walk - b.walk || a.total - b.total },
+  { k: 'wait', t: '대기 짧은순', f: (a, b) => a.wait - b.wait || a.total - b.total },
+  { k: 'crowd', t: '덜 붐비는 순', f: null }, // 출발 시각·요일에 따라 달라서 App에서 정렬
+];
+const MODES = [{ k: 'all', t: '빠른길' }, { k: 'sub', t: '지하철' }, { k: 'bus', t: '버스' }, { k: 'mix', t: '버스+지하철' }];
+const DAY_KEYS = ['wd', 'sat', 'sun'];
+const nowMin = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); };
+const load = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v == null ? d : v; } catch (e) { return d; } };
+const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+
+/* ───────── 전광판 (역 출구·정류장·대합실 화면용) ───────── */
+const HUBS = ['서울', '광화문', '강남', '여의도', '잠실', '홍대입구', '판교', '고속터미널', '왕십리', '건대입구', '신도림', '사당', '수원', '인천공항1터미널'];
+const U = n => `calc(var(--u) * ${n})`;
+const B_SUB = '#ABABAB', B_LINE = '#2A2A2A', B_AMBER = '#FFB000', B_DIM = '#6E6E6E';
+const defaultDests = o => HUBS.map(n => byName(n)).filter(p => p && p.c !== o).map(p => p.c).slice(0, 12);
+function parseBoardHash() {
+  if (!/^#board/.test(location.hash)) return null;
+  const q = new URLSearchParams(location.hash.split('?')[1] || '');
+  const st = byName(q.get('st') || '') || byName('강남');
+  const to = (q.get('to') || '').split(',').map(n => byName(n)).filter(Boolean).map(p => p.c).filter(c => c !== st.c);
+  return { origin: st.c, dests: to.length ? to : null, sec: +q.get('sec') || 12 };
+}
+function writeBoardHash(b) {
+  const q = new URLSearchParams({ st: ST[b.origin].name, to: b.dests.map(c => ST[c].name).join(','), sec: b.sec });
+  try { history.replaceState(null, '', '#board?' + q.toString()); } catch (e) {}
+}
+const routeKind = r => !r.rides.length ? '도보' : r.rides.every(l => l.k === 'bus') ? '버스' : r.rides.every(l => l.k === 'ride') ? '지하철' : '버스+지하철';
+// 역에서 떠나는 방향들 (노선, 다음 역)
+function stationDirs(c, band) {
+  const out = [], seen = new Set();
+  SEQ.forEach(q => q.sts.forEach((x, p) => {
+    if (x !== c) return;
+    const n = q.sts.length;
+    for (const dir of [1, -1]) {
+      if (q.oneway && dir < 0) continue;
+      let pn = p + dir; if (q.loop) pn = (pn + n) % n; else if (pn < 0 || pn >= n) continue;
+      const nx = q.sts[pn], key = q.line + '>' + nx; if (seen.has(key)) continue; seen.add(key);
+      out.push({ line: q.line, next: nx, hw: band === 'off' ? null : hwOf(q, band), lp: q.id === '2-lp' ? (dir > 0 ? '내선' : '외선') : '' });
+    }
+  }));
+  return out;
+}
+// 역 주변 정류장에 지금 다니는 버스 (노선·방향별 하나)
+function stationBuses(c, band, dep) {
+  busGraph();
+  const hwB = busHeadways(band, dep), seen = new Set(), out = [];
+  for (const [s, t] of BG.c2s[c]) for (let i = BG.bOff[s]; i < BG.bOff[s + 1]; i++) {
+    const k = BG.bList[i], r = BR[RS_ROUTE[k]]; if (!(hwB[r.i] > 0)) continue;
+    const next = nextStop(k), key = busKey(r) + '>' + stopNm(next); if (seen.has(key)) continue; seen.add(key);
+    out.push({ r, s, next, hw: hwB[r.i], walk: t });
+  }
+  return out.sort((a, b) => a.hw - b.hw || a.walk - b.walk).slice(0, 12);
+}
+const PORTRAIT_Q = '(max-aspect-ratio: 1/1)';
+function usePortrait() {
+  const [p, setP] = useState(() => matchMedia(PORTRAIT_Q).matches);
+  useEffect(() => { const m = matchMedia(PORTRAIT_Q), f = () => setP(m.matches); m.addEventListener('change', f); return () => m.removeEventListener('change', f); }, []);
+  return p;
+}
+
+function BChip({ l, line, bus }) {
+  if (bus || (l && l.k === 'bus')) {
+    const r = bus || BR[l.r], b = BTYPE[r.type];
+    return <span className="inline-flex items-center font-bold whitespace-nowrap shrink-0" style={{ background: b.c, color: b.ink || '#fff', fontSize: U(1.45), height: U(2.5), padding: `0 ${U(0.75)}`, borderRadius: U(0.45) }}>{r.name}</span>;
+  }
+  const L = LINE[line || l.line], round = /^\d$/.test(L.short);
+  return <span className="inline-flex items-center justify-center font-bold whitespace-nowrap shrink-0" style={{ background: L.color, color: L.text, fontSize: U(1.4), height: U(2.5), minWidth: U(2.5), padding: round ? 0 : `0 ${U(0.75)}`, borderRadius: U(1.25) }}>{L.short}</span>;
+}
+function BCrowd({ v }) {
+  if (v == null) return <span style={{ color: B_DIM }}>–</span>;
+  const c = CROWD[crowdLv(v)];
+  return <span className="inline-flex items-center whitespace-nowrap" style={{ gap: U(0.6) }}><span className="shrink-0" style={{ width: U(1.1), height: U(1.1), borderRadius: 99, background: c.c }} /><span className="font-bold">{c.t}</span><span className="num" style={{ color: B_SUB, fontSize: '0.78em' }}>{Math.round(v)}%</span></span>;
+}
+function BClock() {
+  const [t, setT] = useState(() => new Date());
+  useEffect(() => { const id = setInterval(() => setT(new Date()), 1000); return () => clearInterval(id); }, []);
+  const p = n => String(n).padStart(2, '0');
+  return (
+    <div className="text-right leading-none shrink-0">
+      <div className="num font-bold" style={{ fontSize: U(3.8) }}>{p(t.getHours())}:{p(t.getMinutes())}<span style={{ fontSize: U(1.9), color: B_SUB }}>:{p(t.getSeconds())}</span></div>
+      <div style={{ fontSize: U(1.35), color: B_SUB, marginTop: U(0.7) }}>{t.getMonth() + 1}월 {t.getDate()}일 {'일월화수목금토'[t.getDay()]}요일</div>
+    </div>
+  );
+}
+
+function DestTable({ dests, data }) {
+  const cols = 'minmax(0,1.05fr) minmax(0,2.5fr) minmax(0,.8fr) minmax(0,.75fr) minmax(0,.95fr)';
+  return (
+    <div className="h-full flex flex-col">
+      <div className="grid" style={{ gridTemplateColumns: cols, columnGap: U(1.6), fontSize: U(1.2), color: B_SUB, padding: `${U(0.4)} 0 ${U(0.8)}` }}>
+        <span>목적지</span><span>가장 빠른 길</span><span className="text-right">소요</span><span className="text-right">도착</span><span className="text-right">열차 혼잡</span>
+      </div>
+      {dests.map(d => {
+        const v = data[d], b = v && v.best;
+        const cmp = v ? [['지하철', v.sub], ['버스', v.bus], ['버스+지하철', v.mix]].map(([t, r]) => <span key={t}>{t} {r ? mins(r.total) + '분' : '–'}</span>) : null;
+        return (
+          <div key={d} className="flex-1 min-h-0 grid items-center" style={{ gridTemplateColumns: cols, columnGap: U(1.6), borderTop: `1px solid ${B_LINE}` }}>
+            <span className="font-bold truncate" style={{ fontSize: U(2.6), letterSpacing: '-0.02em' }}>{ST[d].name}</span>
+            <div className="min-w-0">
+              {!v ? <span style={{ fontSize: U(1.5), color: B_DIM }}>계산 중…</span> : !b ? <span style={{ fontSize: U(1.5), color: B_DIM }}>운행 없음</span> : (
+                <>
+                  <div className="flex items-center flex-wrap overflow-hidden" style={{ gap: U(0.6), maxHeight: U(2.6) }}>
+                    {b.rides.length ? b.rides.map((l, i) => <React.Fragment key={i}>{i > 0 && <span style={{ color: B_DIM, fontSize: U(1.4) }}>›</span>}<BChip l={l} /></React.Fragment>) : <span style={{ fontSize: U(1.7) }}>걸어서</span>}
+                    <span className="truncate" style={{ fontSize: U(1.5), marginLeft: U(0.4) }}>{routeKind(b)}{b.xfers ? `, 환승 ${b.xfers}회` : ''}</span>
+                  </div>
+                  <div className="truncate num meta" style={{ fontSize: U(1.15), color: B_SUB, marginTop: U(0.5) }}>{cmp}</div>
+                </>
+              )}
+            </div>
+            <span className="text-right num font-bold" style={{ fontSize: U(3.1), color: B_AMBER }}>{b ? <>{mins(b.total)}<span style={{ fontSize: U(1.5), marginLeft: U(0.2) }}>분</span></> : ''}</span>
+            <span className="text-right num" style={{ fontSize: U(1.8) }}>{b ? hm(v.dep + b.total) : ''}</span>
+            <span className="text-right" style={{ fontSize: U(1.6) }}>{b ? <BCrowd v={v.crowd ? v.crowd.max.v : null} /> : ''}</span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function StationBoard({ c, day, portrait }) {
+  const dep = nowMin(), band = bandOf(dep), tenMin = Math.floor(dep / 10);
+  const dirs = useMemo(() => stationDirs(c, band), [c, band]);
+  const buses = useMemo(() => stationBuses(c, band, dep), [c, band, tenMin]);
+  const [live, setLive] = useState({ sub: null, bus: {} });
+  useEffect(() => {
+    let alive = true;
+    const pull = async () => {
+      const nx = { sub: null, bus: {} };
+      if (RT.sub) try { nx.sub = (await rtGet('/api/arrival?station=' + encodeURIComponent(ST[c].name))).list; } catch (e) {}
+      if (RT.bus) for (const b of buses.slice(0, 8)) try { const l = (await rtGet(`/api/bus-arrival?stop=${b.s}&route=${b.r.i}`)).list; if (l.length) nx.bus[b.r.i + '>' + b.next] = l; } catch (e) {}
+      if (alive) setLive(nx);
+    };
+    if (RT.ok) pull();
+    const id = RT.ok ? setInterval(pull, 30000) : null;
+    return () => { alive = false; if (id) clearInterval(id); };
+  }, [c, buses]);
+  const slots = [0, 30, 60, 90].map(x => dep + x);
+  const rowH = U(5.4);
+  // 가로형은 두 칸에 7줄씩, 세로형은 열차 아래에 버스를 남는 줄만큼
+  const nDir = Math.min(dirs.length, portrait ? 8 : 7), nBus = portrait ? Math.max(4, 14 - nDir) : 7;
+  // 노선 기호 칸 너비: 경의중앙처럼 긴 이름이 있으면 그만큼 넓힌다
+  const chipW = Math.max(3.2, ...dirs.slice(0, nDir).map(d => { const s = LINE[d.line].short; return /^\d$/.test(s) ? 2.5 : s.length * 1.45 + 1.7; }));
+  return (
+    <div className="bgrid h-full" style={{ columnGap: U(3.2), rowGap: U(2) }}>
+      <section className="min-h-0 overflow-hidden">
+        <h2 style={{ fontSize: U(1.35), color: B_SUB, fontWeight: 600, paddingBottom: U(0.8) }}>열차 혼잡도 (지금부터 30분 간격)</h2>
+        {band === 'off' && <p style={{ fontSize: U(1.8), color: B_DIM }}>전철 운행 시간이 아닙니다 (01:00~05:30)</p>}
+        {dirs.slice(0, nDir).map(d => {
+          const nowV = crowdAt(d.line, c, d.next, dep, day);
+          const rt = live.sub && live.sub.filter(a => a.line === d.line && norm(a.next || '') === norm(ST[d.next].name)).map(a => a.sec).sort((a, b) => a - b);
+          return (
+            <div key={d.line + d.next} className="grid items-center" style={{ gridTemplateColumns: `${U(chipW)} minmax(0,1fr) auto ${U(13)}`, columnGap: U(1.2), height: rowH, borderTop: `1px solid ${B_LINE}` }}>
+              <span><BChip line={d.line} /></span>
+              <div className="min-w-0 leading-tight">
+                <div className="font-bold truncate" style={{ fontSize: U(2.1) }}>{d.lp ? d.lp + ' ' : ''}{ST[d.next].name} 방면</div>
+                <div className="num truncate" style={{ fontSize: U(1.25), color: rt && rt.length ? '#4ADE80' : B_SUB, marginTop: U(0.35) }}>
+                  {rt && rt.length ? `${Math.max(0, Math.round(rt[0] / 60))}분 후 도착${rt[1] != null ? ` · 다음 ${Math.round(rt[1] / 60)}분 후` : ''} · 실시간` : d.hw ? `배차 약 ${Math.round(d.hw)}분` : ''}
+                </div>
+              </div>
+              <span className="text-right" style={{ fontSize: U(1.7) }}>{nowV != null ? <BCrowd v={nowV} /> : <span style={{ color: B_DIM, fontSize: U(1.2) }}>혼잡도 자료 없음</span>}</span>
+              <div className="flex items-end justify-between" style={{ height: U(3.6) }} aria-hidden="true">
+                {slots.map((t, i) => { const v = crowdAt(d.line, c, d.next, t, day); return (
+                  <div key={i} className="flex flex-col items-center justify-end h-full" style={{ width: U(2.6) }}>
+                    <span style={{ width: U(1.5), height: v == null ? U(0.3) : `calc(var(--u) * ${0.3 + 2.1 * Math.min(170, v) / 170})`, background: v == null ? '#333' : CROWD[crowdLv(v)].c, borderRadius: U(0.2) }} />
+                    <span className="num" style={{ fontSize: U(0.95), color: B_SUB, marginTop: U(0.3) }}>{hm(Math.floor(t / 30) * 30)}</span>
+                  </div>
+                ); })}
+              </div>
+            </div>
+          );
+        })}
+      </section>
+      <section className="min-h-0 overflow-hidden">
+        <h2 style={{ fontSize: U(1.35), color: B_SUB, fontWeight: 600, paddingBottom: U(0.8) }}>버스 (역 300m 이내 정류장)</h2>
+        {!buses.length && <p style={{ fontSize: U(1.8), color: B_DIM }}>운행 중인 버스가 없습니다</p>}
+        {buses.slice(0, nBus).map(b => {
+          const rt = live.bus[b.r.i + '>' + b.next];
+          return (
+            <div key={b.r.i + '>' + b.next} className="grid items-center" style={{ gridTemplateColumns: `${U(7.5)} minmax(0,1fr) auto`, columnGap: U(1.2), height: rowH, borderTop: `1px solid ${B_LINE}` }}>
+              <span><BChip bus={b.r} /></span>
+              <div className="min-w-0 leading-tight">
+                <div className="font-bold truncate" style={{ fontSize: U(1.9) }}>{stopNm(b.next)} 방면</div>
+                <div className="truncate" style={{ fontSize: U(1.2), color: B_SUB, marginTop: U(0.35) }}>{stopNm(b.s)}, 도보 {mins(b.walk)}분</div>
+              </div>
+              <span className="text-right num font-bold" style={{ fontSize: U(rt ? 2.4 : 1.6), color: rt ? '#4ADE80' : B_AMBER }}>{rt ? `${Math.max(0, Math.round(rt[0] / 60))}분 후` : `배차 ${b.r.hwSrc ? '약 ' : ''}${Math.round(b.hw)}분`}</span>
+            </div>
+          );
+        })}
+      </section>
+    </div>
+  );
+}
+
+function StationPick({ value, onPick, placeholder, id }) {
+  const label = value != null ? stName(value) : '';
+  const [q, setQ] = useState(label), [open, setOpen] = useState(false);
+  useEffect(() => { setQ(label); }, [label]);
+  const list = open ? searchStations(q === label ? '' : q) : [];
+  return (
+    <div className="relative mt-1.5">
+      <input id={id} value={q} autoComplete="off" placeholder={placeholder || '역 이름 검색'} onChange={e => { setQ(e.target.value); setOpen(true); }} onFocus={e => { setOpen(true); e.target.select(); }} onBlur={() => setTimeout(() => { setOpen(false); setQ(label); }, 150)}
+        className="w-full h-10 rounded-md border border-line bg-panel px-3 text-[15px] outline-none focus:border-ink" />
+      {open && list.length > 0 && (
+        <ul className="absolute z-10 left-0 right-0 mt-1 bg-panel border border-line rounded-lg shadow-lg max-h-[240px] overflow-auto py-1">
+          {list.map(s => <li key={s.i}><button type="button" onMouseDown={e => e.preventDefault()} onClick={() => { onPick(s.i); setOpen(false); }} className="w-full flex items-center gap-2 px-3 h-10 text-left hover:bg-soft"><span className="font-semibold">{stName(s.i)}</span><span className="ml-auto flex gap-0.5">{s.lines.map(l => <Chip key={l} id={l} />)}</span></button></li>)}
+        </ul>
+      )}
+    </div>
+  );
+}
+function BoardSettings({ cfg, onSave, onClose }) {
+  const [o, setO] = useState(cfg.origin), [ds, setDs] = useState(cfg.dests), [sec, setSec] = useState(cfg.sec);
+  const hubs = HUBS.map(n => byName(n)).filter(Boolean).map(p => p.c);
+  const shown = [...hubs, ...ds.filter(c => !hubs.includes(c))].filter(c => c !== o);
+  const toggle = c => setDs(x => x.includes(c) ? x.filter(y => y !== c) : [...x, c]);
+  useEffect(() => { const k = e => { if (e.key === 'Escape') onClose(); }; window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k); }, []);
+  return (
+    <div className="fixed inset-0 z-50 grid place-items-center p-4" style={{ background: 'rgba(0,0,0,.6)' }} role="dialog" aria-modal="true" aria-labelledby="bs-title">
+      <div className="w-full max-w-[520px] max-h-[90vh] overflow-auto rounded-xl bg-panel text-ink p-5 shadow-xl">
+        <h2 id="bs-title" className="text-[18px] font-bold">전광판 설정</h2>
+        <label htmlFor="bs-origin" className="block mt-4 text-[13px] font-semibold text-sub">이 화면을 둘 역</label>
+        <StationPick id="bs-origin" value={o} onPick={setO} />
+        <div className="mt-4 text-[13px] font-semibold text-sub">목적지 <span className="font-normal">· {ds.filter(c => c !== o).length}곳, 가로 화면은 6곳·세로 화면은 12곳씩</span></div>
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          {shown.map(c => <button key={c} type="button" aria-pressed={ds.includes(c)} onClick={() => toggle(c)} className={`h-8 px-2.5 rounded-full border text-[13px] ${ds.includes(c) ? 'border-ink bg-ink text-[var(--panel)] font-semibold' : 'border-line text-sub hover:text-ink'}`}>{ST[c].name}</button>)}
+        </div>
+        <StationPick placeholder="다른 역 추가" onPick={c => setDs(x => x.includes(c) ? x : [...x, c])} />
+        <label htmlFor="bs-sec" className="block mt-4 text-[13px] font-semibold text-sub">화면 넘기는 간격</label>
+        <select id="bs-sec" value={sec} onChange={e => setSec(+e.target.value)} className="mt-1.5 h-10 rounded-md border border-line bg-panel px-2 text-[15px]">{[8, 12, 20, 30].map(s => <option key={s} value={s}>{s}초</option>)}</select>
+        <p className="mt-4 text-[12px] text-sub leading-relaxed">설정은 주소(#board…)에 저장됩니다. 전광판 브라우저에서 이 주소를 열면 같은 화면이 나옵니다.</p>
+        <div className="mt-4 flex justify-end gap-2">
+          <button type="button" onClick={onClose} className="h-10 px-4 rounded-md border border-line font-semibold hover:bg-soft">취소</button>
+          <button type="button" disabled={!ds.filter(c => c !== o).length} onClick={() => onSave({ origin: o, dests: ds.filter(c => c !== o), sec })} className="h-10 px-4 rounded-md bg-ink text-[var(--panel)] font-semibold disabled:opacity-40">적용</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Board({ init, onExit }) {
+  const [cfg, setCfg] = useState(() => ({ origin: init.origin, dests: init.dests || defaultDests(init.origin), sec: init.sec || 12 }));
+  const [page, setPage] = useState(0), [data, setData] = useState({});
+  const [bucket, setBucket] = useState(() => Math.floor(Date.now() / 120000));
+  const [ui, setUi] = useState(true), [edit, setEdit] = useState(false);
+  useEffect(() => { writeBoardHash(cfg); }, [cfg]);
+  useEffect(() => { const id = setInterval(() => setBucket(Math.floor(Date.now() / 120000)), 15000); return () => clearInterval(id); }, []);
+  // 2분마다 목적지별로 다시 계산 (한 곳씩 쉬어 가며 해서 화면이 멈추지 않게)
+  useEffect(() => {
+    let alive = true, i = 0;
+    const o = ptOfStation(cfg.origin), dep = nowMin(), day = todayIdx();
+    const step = () => {
+      if (!alive || i >= cfg.dests.length) return;
+      const d = cfg.dests[i++], s = findRoutes(o, ptOfStation(d), dep, day > 0).sets, best = s.all[0] || null;
+      setData(m => ({ ...m, [d]: { best, sub: s.sub[0], bus: s.bus[0], mix: s.mix[0], crowd: best ? routeCrowd(best, dep, day) : null, dep } }));
+      setTimeout(step, 30);
+    };
+    const id = setTimeout(step, 60);
+    return () => { alive = false; clearTimeout(id); };
+  }, [cfg.origin, cfg.dests.join(','), bucket]);
+  const portrait = usePortrait(), per = portrait ? 12 : 6;
+  const pages = [];
+  for (let i = 0; i < cfg.dests.length; i += per) pages.push({ k: 'dest', c: cfg.dests.slice(i, i + per) });
+  pages.push({ k: 'station' });
+  const cur = page % pages.length, pg = pages[cur];
+  useEffect(() => { if (edit) return; const id = setInterval(() => setPage(p => (p + 1) % pages.length), cfg.sec * 1000); return () => clearInterval(id); }, [pages.length, cfg.sec, edit, page]);
+  // 손대면 버튼을 잠깐 보여 준다 (평소에는 화면만)
+  const hideT = useRef(null);
+  const poke = () => { setUi(true); clearTimeout(hideT.current); hideT.current = setTimeout(() => setUi(false), 4000); };
+  useEffect(() => { poke(); return () => clearTimeout(hideT.current); }, []);
+  useEffect(() => {
+    const k = e => { if (edit) return; if (e.key === 'ArrowRight') setPage(p => (p + 1) % pages.length); else if (e.key === 'ArrowLeft') setPage(p => (p + pages.length - 1) % pages.length); else if (e.key === 'Escape') onExit(); };
+    window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k);
+  }, [pages.length, edit]);
+  const day = todayIdx();
+  return (
+    <div className="board" onPointerMove={poke} onPointerDown={poke} role="region" aria-label={`${stName(cfg.origin)} 전광판`}>
+      <div className="bin h-full flex flex-col" style={{ padding: `${U(2)} ${U(2.6)}` }}>
+        <header className="flex items-end justify-between" style={{ gap: U(2), paddingBottom: U(1.4), borderBottom: `2px solid ${B_LINE}` }}>
+          <div className="leading-none min-w-0">
+            <div style={{ fontSize: U(1.45), color: B_AMBER, fontWeight: 700 }}>{pg.k === 'dest' ? `빠른길 안내 ${pages.length > 2 ? cur + 1 + '/' + (pages.length - 1) : ''}` : '열차·버스 안내'}</div>
+            <div className="font-bold truncate" style={{ fontSize: U(4), marginTop: U(0.8), letterSpacing: '-0.02em' }}>{stName(cfg.origin)}</div>
+          </div>
+          <BClock />
+        </header>
+        <main className="flex-1 min-h-0" style={{ paddingTop: U(1.1), paddingBottom: U(0.6) }} aria-live="polite">
+          {pg.k === 'dest' ? <DestTable dests={pg.c} data={data} /> : <StationBoard c={cfg.origin} day={day} portrait={portrait} />}
+        </main>
+        <footer className="flex items-center" style={{ gap: U(1.6), paddingTop: U(1.1), borderTop: `2px solid ${B_LINE}`, fontSize: U(1.12), color: B_SUB }}>
+          <div className="flex shrink-0" style={{ gap: U(0.5) }}>{pages.map((_, i) => <span key={i} style={{ width: U(i === cur ? 3 : 1.2), height: U(0.5), borderRadius: 99, background: i === cur ? B_AMBER : '#3D3D3D' }} />)}</div>
+          <span className="min-w-0 leading-snug">소요시간은 시간표 기준 예상치{RT.ok ? ', 실시간 도착 반영' : ''}. 열차 혼잡도는 서울교통공사 {DAY_TXT[day]} 30분 평균(1~8호선, 정원 160명 = 100%)</span>
+        </footer>
+      </div>
+      <div onFocusCapture={poke} className={`fixed left-3 top-3 z-10 flex gap-2 transition-opacity ${ui || edit ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}>
+        <button type="button" className="bbtn" onClick={() => setEdit(true)}>설정</button>
+        <button type="button" className="bbtn" onClick={() => setPage(p => (p + 1) % pages.length)}>다음 화면</button>
+        <button type="button" className="bbtn" onClick={onExit}>닫기</button>
+      </div>
+      {edit && <BoardSettings cfg={cfg} onClose={() => setEdit(false)} onSave={c => { setCfg(c); setData({}); setPage(0); setEdit(false); }} />}
+    </div>
+  );
+}
+
+function App() {
+  const [from, setFrom] = useState(() => byName('강동'));
+  const [to, setTo] = useState(() => byName('강남'));
+  const [timeMode, setTimeMode] = useState('now');
+  const [custom, setCustom] = useState('08:10');
+  const [tick, setTick] = useState(0);
+  const [sort, setSort] = useState(() => load('fr2:sort', 'time'));
+  const [sel, setSel] = useState(null);
+  const [pickFor, setPickFor] = useState(null);
+  const [recent, setRecent] = useState(() => load('fr2:recent', []));
+  const [rt, setRt] = useState({ ok: false, busy: false, at: null, err: null });
+  const [rtRoutes, setRtRoutes] = useState(null);
+  const [geoMsg, setGeoMsg] = useState('');
+  const [mode, setMode] = useState(() => load('fr3:mode', 'all'));
+  const [traffic, setTraffic] = useState(() => load('fr4:traffic', false));
+  const [dayT, setDayT] = useState(() => DAY_KEYS[todayIdx()]);
+  const [board, setBoard] = useState(() => parseBoardHash());
+  const [rtSp, setRtSp] = useState(() => new Map());
+
+  useEffect(() => { window.__mounted = true; rtProbe().then(ok => setRt(s => ({ ...s, ok }))); const id = setInterval(() => setTick(t => t + 1), 60000); return () => clearInterval(id); }, []);
+  const depMin = useMemo(() => { if (timeMode === 'now') return nowMin(); const [h, m] = custom.split(':').map(Number); return h * 60 + m; }, [timeMode, custom, tick]);
+  const day = timeMode === 'now' ? todayIdx() : Math.max(0, DAY_KEYS.indexOf(dayT)), we = day > 0;
+  const hour = hourOf(depMin);
+  const res = useMemo(() => from && to ? findRoutes(from, to, depMin, we) : { band: bandOf(depMin), sets: EMPTY_SETS }, [from, to, depMin, we]);
+  const base = res.sets[mode] || res.sets.all;
+  const liveSp = timeMode === 'now' && rtSp.size ? rtSp : null;
+  // 출발 시각 비교 막대를 누르면 그 시각으로 다시 찾는다
+  const pickDep = useCallback(min => { setTimeMode('custom'); setCustom(hm(min)); setDayT(DAY_KEYS[day]); }, [day]);
+  const ctx = useMemo(() => ({ sp: speedsAt(hour, we), rtSp: liveSp, day, pickDep, label: `${we ? '주말' : '평일'} ${hour}시 평균` }), [hour, we, day, liveSp, pickDep]);
+
+  const refreshRt = useCallback(async (routes) => {
+    if (!RT.ok || timeMode !== 'now' || !routes.length) { setRtRoutes(null); return; }
+    setRt(s => ({ ...s, busy: true, err: null }));
+    try { const out = await applyRealtime(routes); setRtRoutes(out); const err = out.map(r => r.rides[0] && r.rides[0].rtErr).find(Boolean); setRt(s => ({ ...s, busy: false, at: Date.now(), err: err || null })); }
+    catch (e) { setRtRoutes(null); setRt(s => ({ ...s, busy: false, err: e.message })); }
+  }, [timeMode]);
+  useEffect(() => { setRtRoutes(null); if (rt.ok) refreshRt(base); }, [base, rt.ok, refreshRt]);
+
+  const routes = rtRoutes || base;
+  // 경로마다 붐비는 열차에 있는 시간 (자료가 없는 경로는 null)
+  const exOf = useMemo(() => { const m = {}; routes.forEach(r => { m[r.id] = crowdExposure(r, depMin, day); }); return m; }, [routes, depMin, day]);
+  const crowdCmp = (a, b) => { const x = exOf[a.id], y = exOf[b.id]; if (!x || !y) return (!x) - (!y) || a.total - b.total; return Math.round(x.busy) - Math.round(y.busy) || x.max.v - y.max.v || a.total - b.total; };
+  const sorted = useMemo(() => [...routes].sort(sort === 'crowd' ? crowdCmp : SORTS.find(s => s.k === sort).f), [routes, sort, exOf]);
+  const tagsOf = useMemo(() => {
+    const m = {}; if (!routes.length) return m;
+    const best = (f) => [...routes].sort(f)[0].id;
+    const add = (id, t) => { (m[id] = m[id] || []).push(t); };
+    add(best(SORTS[0].f), '최소시간'); if (routes.some(r => r.xfers !== routes[0].xfers)) add(best(SORTS[1].f), '최소환승'); add(best(SORTS[2].f), '최소도보');
+    // 가장 빠른 길보다 붐비는 열차에 3분 이상 덜 타는 경로가 있으면 표시
+    const fast = [...routes].sort(SORTS[0].f)[0], calm = [...routes].sort(crowdCmp)[0], fx = exOf[fast.id], cx = exOf[calm.id];
+    if (fx && cx && calm.id !== fast.id && fx.busy - cx.busy >= 3) add(calm.id, '덜 붐빔');
+    return m;
+  }, [routes, exOf]);
+  useEffect(() => { setSel(sorted.length ? sorted[0].id : null); }, [base]);
+  const selRoute = routes.find(r => r.id === sel) || null;
+  const max = Math.max(1, ...routes.map(r => r.total));
+  // 고른 경로의 버스 구간이 지나는 서울 도로만 실시간 속도를 받아 온다 (로컬 서버 + 키가 있을 때)
+  const selId = selRoute ? selRoute.id : null;
+  useEffect(() => {
+    if (!rt.ok || !RT.traffic || timeMode !== 'now' || !selRoute) return;
+    const links = [...new Set(selRoute.rides.filter(l => l.k === 'bus').flatMap(l => l.rs.slice(0, -1).map(k => SEG_LK[k]).filter(v => v >= 0)))].slice(0, 60);
+    if (!links.length) return;
+    let live = true;
+    rtTraffic(links).then(sp => { if (!live) return; setRtSp(m => { const n = new Map(m); Object.entries(sp).forEach(([k, v]) => { if (v > 0) n.set(+k, +v); }); return n; }); }).catch(() => {});
+    return () => { live = false; };
+  }, [selId, timeMode, rt.ok]);
+
+  const setEnd = (which, p) => {
+    if (which === 'from') setFrom(p); else setTo(p);
+    setPickFor(null);
+    if (p.kind === 'st') { const n = ST[p.c].name; const nx = [n, ...recent.filter(x => x !== n)].slice(0, 5); setRecent(nx); save('fr2:recent', nx); }
+  };
+  const swap = () => { setFrom(to); setTo(from); };
+  const useGeo = () => {
+    setGeoMsg('');
+    if (!navigator.geolocation) { setGeoMsg('이 브라우저는 위치 정보를 지원하지 않아요.'); return; }
+    navigator.geolocation.getCurrentPosition(
+      p => setEnd('from', { kind: 'pt', lat: p.coords.latitude, lng: p.coords.longitude, ...pointLabel(p.coords.latitude, p.coords.longitude), label: '현재 위치 (' + pointLabel(p.coords.latitude, p.coords.longitude).label + ')' }),
+      () => setGeoMsg('위치 권한이 없어 현재 위치를 쓸 수 없어요. 지도에서 지점을 골라 주세요.'), { timeout: 8000 });
+  };
+  const fitKey = (selRoute ? selRoute.id : '') + '|' + (from ? from.lat + ',' + from.lng : '') + '|' + (to ? to.lat + ',' + to.lng : '');
+  // 전광판: 주소 끝이 #board… 이면 바로 전광판으로 연다
+  useEffect(() => { const h = () => setBoard(parseBoardHash()); window.addEventListener('hashchange', h); return () => window.removeEventListener('hashchange', h); }, []);
+  const openBoard = () => {
+    const p = from || to;
+    let c = p && p.kind === 'st' ? p.c : null;
+    if (c == null && p) { let bm = Infinity; ST.forEach(s => { const m = distM(p.lat, p.lng, s.lat, s.lng); if (m < bm) { bm = m; c = s.i; } }); }
+    if (c == null) c = byName('강남').c;
+    setBoard({ origin: c, dests: null, sec: 12 });
+  };
+  const closeBoard = () => { try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {} setBoard(null); };
+  if (board) return <Board key={[board.origin, (board.dests || []).join(','), board.sec].join('|')} init={board} onExit={closeBoard} />;
+
+  return (
+    <div className="app">
+      <aside className="panel">
+        <header className="flex items-center gap-2 px-4 h-14">
+          <h1 className="inline-flex items-center gap-1.5 text-[19px] font-bold tracking-[-0.04em]">
+            <svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><rect width="22" height="22" rx="5" fill="#FFB000" /><path d="M5.5 15.5 9 9.5l4 3 3.5-6" fill="none" stroke="#1A1A1A" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" /><circle cx="16.5" cy="6.5" r="2" fill="#1A1A1A" /></svg>
+            빠른길
+          </h1>
+          <button type="button" onClick={openBoard} title="역·정류장에 띄우는 큰 화면" className="ml-auto h-9 px-3.5 rounded-full bg-soft text-[14px] font-bold whitespace-nowrap shrink-0 hover:bg-[var(--line)]">전광판</button>
+        </header>
+
+        <div className="px-4">
+          <div className="relative rounded-[10px] border border-line bg-panel pr-12">
+            <EndpointInput id="from" label="출발" dotCls="bg-ink" value={from} onChange={p => setEnd('from', p)} onFocusMap={() => setPickFor('from')} onGeo={useGeo} recent={recent} />
+            <div className="h-px bg-line ml-9" />
+            <EndpointInput id="to" label="도착" dotCls="bg-red" value={to} onChange={p => setEnd('to', p)} onFocusMap={() => setPickFor('to')} recent={recent} />
+            <button type="button" onClick={swap} aria-label="출발과 도착 바꾸기" className="absolute right-1 top-1/2 -translate-y-1/2 w-10 h-10 grid place-items-center rounded-md text-sub hover:bg-soft hover:text-ink"><Ico n="swap" size={20} /></button>
+          </div>
+          {geoMsg && <p className="mt-1.5 text-[13px] text-amber">{geoMsg}</p>}
+
+          <div className="mt-2.5 flex items-center gap-1.5 text-[14px]">
+            <label htmlFor="tm" className="sr-only">출발 시각</label>
+            <select id="tm" value={timeMode} onChange={e => setTimeMode(e.target.value)} className="h-10 rounded-md bg-soft px-2.5 text-[15px] font-bold">
+              <option value="now">지금 출발</option><option value="custom">출발 시각 지정</option>
+            </select>
+            {timeMode === 'custom'
+              ? <>
+                  <input type="time" aria-label="출발 시각" value={custom} onChange={e => setCustom(e.target.value || '08:00')} className="h-10 w-[132px] shrink-0 rounded-md bg-soft px-2 text-[15px] font-bold num" />
+                  <select aria-label="요일" value={dayT} onChange={e => setDayT(e.target.value)} className="h-10 shrink-0 rounded-md bg-soft px-2 text-[15px] font-bold">{DAY_KEYS.map((k, i) => <option key={k} value={k}>{DAY_TXT[i]}</option>)}</select>
+                </>
+              : <span className="ml-1 text-[15px] num text-sub">{DAY_TXT[day]} {hm(depMin)}</span>}
+          </div>
+        </div>
+
+        <div className="mt-3 border-t border-line sticky top-0 bg-panel z-10">
+          <div role="tablist" aria-label="이동 수단" className="flex px-2 border-b border-line">
+            {MODES.map(m => {
+              const best = res.sets[m.k][0];
+              return (
+                <button key={m.k} role="tab" type="button" aria-selected={mode === m.k} onClick={() => { setMode(m.k); save('fr3:mode', m.k); }}
+                  className={`flex-1 h-[58px] -mb-px flex flex-col items-center justify-center gap-0.5 leading-tight border-b-[3px] ${mode === m.k ? 'border-ink text-ink' : 'border-transparent text-sub hover:text-ink'}`}>
+                  <span className={`text-[15px] whitespace-nowrap ${mode === m.k ? 'font-bold' : 'font-semibold'}`}>{m.t}</span>
+                  <span className={`num text-[14px] ${mode === m.k ? 'text-ink font-bold' : 'text-faint font-semibold'}`}>{best ? mins(best.total) + '분' : '–'}</span>
+                </button>
+              );
+            })}
+          </div>
+          <div className="flex items-center h-11 px-4 text-[14px] text-sub">
+            <span className="num">경로 {routes.length}개</span>
+            {rt.ok && <span className={`ml-2 inline-flex items-center gap-1 text-[12px] font-bold ${timeMode === 'now' ? 'text-green' : 'text-faint'}`}><span className="w-1.5 h-1.5 rounded-full bg-current" />실시간</span>}
+            <label className="ml-auto inline-flex items-center">
+              <span className="sr-only">정렬</span>
+              <select value={sort} onChange={e => { setSort(e.target.value); save('fr2:sort', e.target.value); }} className="bg-transparent text-ink font-bold text-[14px] py-1 cursor-pointer">
+                {SORTS.map(s => <option key={s.k} value={s.k}>{s.t}</option>)}
+              </select>
+            </label>
+          </div>
+        </div>
+
+        {(!from || !to) && <p className="px-4 py-8 text-[14px] text-sub text-center">출발지와 도착지를 입력하세요.</p>}
+        {from && to && !routes.length && <p className="px-4 py-8 text-[14px] text-sub text-center leading-relaxed">{res.band === 'off' ? (mode === 'sub' ? <>전철 운행 시간이 아닙니다. (01:00~05:30)<br />버스 탭에서 심야버스를 확인하세요.</> : <>이 시간에 운행하는 심야버스 경로가 없습니다.<br />05:30 이후로 출발 시각을 바꿔 보세요.</>) : '검색된 경로가 없습니다.'}</p>}
+        {rt.ok && timeMode === 'now' && (rt.busy || rt.err) && <p className="px-4 pt-2 text-[12px] text-sub">{rt.busy ? '실시간 도착 정보 확인 중' : '실시간 정보 수신 실패, 시간표 기준으로 표시 (' + rt.err + ')'}</p>}
+
+        <ul>
+          {sorted.map(r => <RouteItem key={r.id} r={r} max={max} depMin={depMin} selected={sel === r.id} onSelect={() => setSel(sel === r.id ? null : r.id)} tags={tagsOf[r.id] || []} from={from} to={to} ctx={ctx} ex={exOf[r.id]} />)}
+        </ul>
+
+        {routes.length > 0 && <p className="px-4 pt-3 text-[13px] text-sub leading-relaxed">시간표와 평균 속도로 계산한 예상 시간입니다. 붐비는 열차는 혼잡도 130% 이상(주의·혼잡)인 열차에 타고 있는 시간이고, 혼잡도는 서울교통공사 {DAY_TXT[day]} 30분 평균(한 칸 정원 160명 = 100%, 좌석 54석)입니다.</p>}
+
+        <details className="px-4 pt-2 pb-6 text-[13px] text-sub leading-relaxed">
+          <summary className="cursor-pointer inline-flex items-center gap-0.5 text-faint">자료 출처 및 계산 기준<Ico n="down" size={13} className="chev" /></summary>
+          <dl className="mt-2 grid grid-cols-[76px_minmax(0,1fr)] gap-x-3 gap-y-2 num">
+            <dt className="text-ink font-semibold">역·노선</dt><dd>국가철도공단 도시철도 역사정보 표준데이터, {NET.meta.stations}개 역. 좌표 오류 {NET.meta.fixed.length}개 역({NET.meta.fixed.join(', ')})은 앞뒤 역의 중간 지점으로 보정</dd>
+            <dt className="text-ink font-semibold">역간 시간</dt><dd>서울교통공사 역간거리 및 소요시간 {NET.meta.segOff}개 구간, 역마다 정차 30초 추가. 나머지 {NET.meta.segTotal - NET.meta.segOff}개 구간은 좌표 거리로 추정(평균 오차 {NET.meta.mae}분)</dd>
+            <dt className="text-ink font-semibold">환승</dt><dd>서울교통공사 환승역 거리·소요시간 {NET.meta.transfers}개 방향(보행 1.2m/s). 그 밖의 환승은 {XFER_DEFAULT}분</dd>
+            <dt className="text-ink font-semibold">배차·대기</dt><dd>1~8호선은 서울교통공사 열차운행현황, 그 밖의 노선은 추정. 대기 시간은 배차의 절반</dd>
+            <dt className="text-ink font-semibold">도보</dt><dd>직선거리 × {DETOUR}, 분속 {WALK_MPM}m, 역 출입 {ACCESS}분씩. 역끼리 500m, 정류장끼리 {STOP_WALK_M}m, 역과 정류장 {ST_STOP_M}m 이내는 걸어서 환승</dd>
+            <dt className="text-ink font-semibold">버스 노선</dt><dd>서울시 버스노선별 정류소, 경기도 GBIS, 인천광역시 노선별 경유 정류소, 국토교통부 버스정류장 위치. 서울 {BUS.meta.routes.S} · 경기 {BUS.meta.routes.G} · 인천 {BUS.meta.routes.I}개 노선, 정류장 {BUS.meta.stops.toLocaleString()}곳</dd>
+            <dt className="text-ink font-semibold">버스 배차</dt><dd>서울 TOPIS 노선 인가현황, 경기 GBIS 배차 간격. 인천은 운행시간 ÷ 면허 대수, 자료가 없는 노선은 유형별 추정</dd>
+            <dt className="text-ink font-semibold">버스 시간</dt><dd>정류장 간 직선거리 × {BM.DETOUR}를 시간대 도로 평균속도의 {Math.round(BM.CAR2BUS * 100)}%로 주행, 정류장마다 {Math.round(BM.DWELL * 60)}초 정차. 서울 구간 {BUS.meta.linkShare}%는 실제 도로 링크 속도 사용. 공식 운행시간 대비 오차 중앙값 서울 {BUS.meta.calib.seoul.err}%({BUS.meta.calib.seoul.n}개 노선), 인천 {BUS.meta.calib.incheon.err}%({BUS.meta.calib.incheon.n}개 노선, {BUS.meta.calib.incheon.ratio}배 보정). 경기는 비교 자료 없음</dd>
+            <dt className="text-ink font-semibold">도로 소통</dt><dd>TOPIS 서울시 차량통행속도 {TRF.month.replace(/^(\d+)-0?(\d+)$/, '$1년 $2월')}, {TLN.toLocaleString()}개 링크 시간대 평균. 일반도로 15km/h 미만 정체·25km/h 미만 서행, 도시고속도로 30·50km/h 기준. 서울 밖은 표시 안 함</dd>
+            <dt className="text-ink font-semibold">열차 혼잡도</dt><dd>서울교통공사 지하철혼잡도정보(2026.9.30 기준), 1~8호선 {CGD.rows.length}개 역·방향, 평일·토·일 30분 평균. 정원 160명 = 100%, 좌석이 다 차면 약 34%. 80% 이하 여유, 130% 미만 보통, 150% 미만 주의, 150% 이상 혼잡. 코레일 운영 구간과 그 밖의 노선은 자료 없음. 붐비는 열차 시간은 역 사이마다 그 역을 떠나는 시각의 혼잡도로 셈하고, 출발 시각 비교는 같은 경로를 30분 전부터 1시간 뒤까지 10분 간격으로 옮겨 계산</dd>
+            <dt className="text-ink font-semibold">탭</dt><dd>빠른길은 지하철·버스·환승 경로 전체에서 빠른 순, 버스+지하철은 둘 다 한 번 이상 타는 경로만</dd>
+            <dt className="text-ink font-semibold">전광판</dt><dd>역 하나를 기준으로 주요 목적지까지 가장 빠른 길, 방향별 열차 혼잡도, 근처 버스를 번갈아 표시. 설정은 주소(#board…)에 저장</dd>
+            <dt className="text-ink font-semibold">미반영</dt><dd>급행·직통 열차, 주말·공휴일 시간표, GTX-A, 공항리무진·시외버스, 경기·인천 도로 속도</dd>
+            <dt className="text-ink font-semibold">실시간</dt><dd>로컬 서버(server.js)에 인증키가 있을 때만. 서울 열린데이터광장 실시간 지하철 도착정보, 공공데이터포털 서울·경기·인천 버스 도착정보, 서울 실시간 도로 소통 정보</dd>
+          </dl>
+        </details>
+      </aside>
+      <MapView route={selRoute} from={from} to={to} onSet={setEnd} fitKey={fitKey} pickFor={pickFor} onCancelPick={() => setPickFor(null)} traffic={traffic} onTraffic={() => { setTraffic(!traffic); save('fr4:traffic', !traffic); }} ctx={ctx} />
+    </div>
+  );
+}
+
+window.__fr = { findRoutes, byName, ST, SEQ, LINE, applyRealtime, RT, BR, stopNm, busGraph, search, speedsAt, SEG_LK };
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>

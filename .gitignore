@@ -1,0 +1,10 @@
+# 인증키: 절대 올리지 않는다 (.env.example 은 빈 칸 견본이라 올림)
+.env
+.env.*
+!.env.example
+
+# 공공데이터 원본 내려받기 (약 380MB). tools/*.js 머리말에 적힌 출처에서 다시 받는다
+data/dl/
+
+node_modules/
+*.log
