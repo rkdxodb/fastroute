@@ -1403,7 +1403,7 @@ function Board({ init, onExit }) {
           <span className="min-w-0 leading-snug">소요시간은 시간표 기준 예상치{RT.ok ? ', 실시간 도착 반영' : ''}. 열차 혼잡도는 서울교통공사 {DAY_TXT[day]} 30분 평균(1~8호선, 정원 160명 = 100%)</span>
         </footer>
       </div>
-      <div onFocusCapture={poke} className={`fixed left-3 top-3 z-10 flex gap-2 transition-opacity ${ui || edit ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}>
+      <div onFocusCapture={poke} className={`fixed right-3 bottom-3 z-10 flex gap-2 transition-opacity ${ui || edit ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}>
         <button type="button" className="bbtn" onClick={() => setEdit(true)}>설정</button>
         <button type="button" className="bbtn" onClick={() => setPage(p => (p + 1) % pages.length)}>다음 화면</button>
         <button type="button" className="bbtn" onClick={onExit}>닫기</button>
