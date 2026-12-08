@@ -1121,6 +1121,173 @@ const nowMin = () => { const d = new Date(); return d.getHours() * 60 + d.getMin
 const load = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v == null ? d : v; } catch (e) { return d; } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
 
+/* ───────── AI 길찾기: claude.ai 아티팩트로 열었을 때만 (sample 기능, API 키 없음) ─────────
+   Claude는 조건을 읽고 변수(가중치·조건·출발 시각)만 정한다. 경로와 숫자는 이 앱의 엔진이 계산한다. */
+const AI_W0 = { ride: 1, walk: 1, wait: 1, transfer: 3, busy: 0 };
+const AI_WT = { ride: '타는 1분', walk: '걷는 1분', wait: '기다리는 1분', transfer: '환승 1회', busy: '붐비는 열차 1분' };
+const toMin = s => { const m = /^(\d{1,2}):(\d{2})$/.exec(String(s == null ? '' : s).trim()); return m && +m[1] < 24 && +m[2] < 60 ? +m[1] * 60 + +m[2] : null; };
+const modeOf = r => { const b = r.rides.some(l => l.k === 'bus'), s = r.rides.some(l => l.k === 'ride'); return b && s ? '버스+지하철' : b ? '버스' : s ? '지하철' : '도보'; };
+const rideTxt = l => l.k === 'bus' ? `버스 ${BR[l.r].name} ${stopNm(l.stops[0])}→${stopNm(l.stops[l.stops.length - 1])}` : `${LINE[l.line].name} ${ST[l.st[0]].name}→${ST[l.st[l.st.length - 1]].name}`;
+function useSample() {
+  const [s, setS] = useState(null);
+  useEffect(() => {
+    const c = window.claude; if (!c || typeof c.use !== 'function') return;
+    let live = true;
+    c.use('sample').then(x => { if (live && x) setS(() => x); }).catch(() => {});
+    return () => { live = false; };
+  }, []);
+  return s;
+}
+// 한 시각의 후보 경로 전체 (네 탭을 합친 것). sets: 이 경로가 들어 있는 탭
+function aiCands(from, to, dep, day) {
+  const res = findRoutes(from, to, dep, day > 0), by = new Map();
+  for (const k of ['all', 'sub', 'bus', 'mix']) for (const r of res.sets[k]) { const o = by.get(r.id); if (o) o.sets.push(k); else by.set(r.id, { r, sets: [k], ex: crowdExposure(r, dep, day) }); }
+  return [...by.values()];
+}
+function aiRank(cands, dep, v) {
+  const w = { ...AI_W0 };
+  Object.keys(AI_W0).forEach(k => { const x = Number(v.weights && v.weights[k]); if (v.weights && v.weights[k] != null && isFinite(x) && x >= 0 && x <= 50) w[k] = x; });
+  const by = toMin(v.arrive_by), mw = Number(v.max_walk_min), mx = Number(v.max_transfers), modes = Array.isArray(v.modes) && v.modes.length ? v.modes : null;
+  const list = [];
+  for (const c of cands) {
+    const r = c.r, busy = c.ex ? c.ex.busy : 0;
+    if (v.max_walk_min != null && isFinite(mw) && r.walk > mw) continue;
+    if (v.max_transfers != null && isFinite(mx) && r.xfers > mx) continue;
+    if (by != null && dep + r.total > by + (by < dep - 120 ? 1440 : 0)) continue;
+    if (modes && !modes.includes(modeOf(r))) continue;
+    list.push({ c, score: r.ride * w.ride + r.walk * w.walk + r.wait * w.wait + r.xfers * w.transfer + busy * w.busy });
+  }
+  return { w, list: list.sort((a, b) => a.score - b.score) };
+}
+const aiRow = (c, dep, score) => ({
+  route_id: c.r.id, 수단: modeOf(c.r), 소요분: mins(c.r.total), 도착: hm(dep + c.r.total), 타는분: mins(c.r.ride), 걷는분: Math.round(c.r.walk), 기다리는분: Math.round(c.r.wait),
+  환승: c.r.xfers, 붐비는열차분: c.ex ? Math.round(c.ex.busy) : null, 최고혼잡도: c.ex ? Math.round(c.ex.max.v) + '%' : '자료 없음', 노선: c.r.rides.map(rideTxt), 점수: Math.round(score * 10) / 10,
+});
+async function runAi({ sample, q, from, to, dep, day, signal, onStep }) {
+  const cache = new Map(), used = new Map();
+  const get = (d, dy) => { const k = d + '|' + dy; if (!cache.has(k)) cache.set(k, aiCands(from, to, d, dy)); return cache.get(k); };
+  const dayOf = s => { const i = DAY_TXT.indexOf(s); return i >= 0 ? i : null; };
+  let calls = 0, last = null, pick = null;
+  const tools = [
+    {
+      name: 'rank_routes',
+      description: '출발지에서 도착지까지 실제 경로 후보를 계산하고, 주어진 변수로 점수(작을수록 좋음)를 매겨 좋은 순으로 최대 6개를 돌려준다. 점수 = 타는분×ride + 걷는분×walk + 기다리는분×wait + 환승×transfer + 붐비는열차분×busy.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          depart_time: { type: 'string', description: '출발 시각 HH:MM (24시간). 생략하면 현재 설정' },
+          day: { type: 'string', enum: DAY_TXT, description: '생략하면 현재 설정' },
+          weights: {
+            type: 'object', description: '1분(환승은 1회)을 몇 분처럼 무겁게 칠지. 0~50. 기본 ride 1, walk 1, wait 1, transfer 3, busy 0',
+            properties: { ride: { type: 'number' }, walk: { type: 'number' }, wait: { type: 'number' }, transfer: { type: 'number' }, busy: { type: 'number' } },
+          },
+          max_walk_min: { type: 'number', description: '걷는 시간 상한(분). 사용자가 분명히 말했을 때만' },
+          max_transfers: { type: 'integer', description: '환승 횟수 상한. 사용자가 분명히 말했을 때만' },
+          arrive_by: { type: 'string', description: '이 시각(HH:MM)까지 도착하는 경로만' },
+          modes: { type: 'array', items: { type: 'string', enum: ['지하철', '버스', '버스+지하철', '도보'] }, description: '이 수단만' },
+        },
+      },
+      execute: input => {
+        if (++calls > 6) throw new Error('rank_routes는 6번까지입니다. 지금까지 결과에서 골라 show_route를 부르세요.');
+        const d = toMin(input.depart_time) == null ? dep : toMin(input.depart_time), dy = dayOf(input.day) == null ? day : dayOf(input.day);
+        const { w, list } = aiRank(get(d, dy), d, input);
+        last = { d, dy }; used.set(d + '|' + dy, { w, input });
+        onStep(`경로 계산 ${calls}번째: ${DAY_TXT[dy]} ${hm(d)} 출발, 조건에 맞는 경로 ${list.length}개`);
+        return { 출발: hm(d), 요일: DAY_TXT[dy], 적용가중치: w, 조건에맞는경로수: list.length, 경로: list.slice(0, 6).map(x => aiRow(x.c, d, x.score)) };
+      },
+    },
+    {
+      name: 'show_route',
+      description: '고른 경로 하나를 화면에 띄운다. route_id와 depart_time은 rank_routes 결과에 나온 그대로 쓴다.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          route_id: { type: 'string' },
+          depart_time: { type: 'string', description: 'HH:MM' },
+          day: { type: 'string', enum: DAY_TXT },
+          reason: { type: 'string', description: '합니다체 한두 문장, 100자 이내. 왜 이 경로인지 결과의 숫자로' },
+        },
+        required: ['route_id', 'reason'],
+      },
+      execute: input => {
+        const d = toMin(input.depart_time) == null ? (last ? last.d : dep) : toMin(input.depart_time);
+        const dy = dayOf(input.day) == null ? (last ? last.dy : day) : dayOf(input.day);
+        const c = get(d, dy).find(x => x.r.id === input.route_id);
+        if (!c) throw new Error('그 출발 시각에는 없는 route_id입니다. rank_routes 결과의 route_id와 출발 시각을 그대로 쓰세요.');
+        const u = used.get(d + '|' + dy) || { w: AI_W0, input: {} };
+        pick = { id: c.r.id, sets: c.sets, dep: d, day: dy, reason: String(input.reason || '').trim().slice(0, 240), w: u.w, cond: u.input };
+        return { ok: true };
+      },
+    },
+  ];
+  const prompt = `너는 수도권 길찾기 앱 '빠른길'에서 경로를 골라 주는 도우미다.
+출발지: ${from.label}
+도착지: ${to.label}
+현재 설정: ${DAY_TXT[day]} ${hm(dep)} 출발
+사용자 조건: ${JSON.stringify(q)}
+
+할 일
+1. 조건을 읽고 변수를 정한다. weights는 1분(환승은 1회)을 몇 분처럼 무겁게 칠지다. 기본값은 ride 1, walk 1, wait 1, transfer 3, busy 0이다.
+   예) 짐이 많다: transfer 10, walk 2 / 앉아서 가고 싶다, 덜 붐비게: busy 3 / 걷기 싫다: walk 3 / 급하다: 기본값
+   max_walk_min, max_transfers, arrive_by, modes는 사용자가 분명히 말한 조건일 때만 쓴다.
+2. rank_routes로 실제 경로를 계산한다. 출발을 늦추면 나아질 조건(도착 시각만 정해진 경우, 덜 붐비게 등)이면 depart_time을 바꿔 한두 번 더 계산해 비교한다. 현재 설정보다 이른 출발은 사용자가 원할 때만 쓴다. rank_routes는 6번까지 쓸 수 있다.
+3. 가장 맞는 경로 하나를 show_route로 띄운다. reason은 합니다체 한두 문장, 100자 이내로, 왜 이 경로인지 결과의 숫자로 쓴다. 이모지와 과장은 쓰지 않는다.
+
+규칙
+- 노선, 시간, 혼잡도는 도구 결과에 있는 것만 쓴다. 지어내지 않는다.
+- 출발지와 도착지는 바꿀 수 없다. 조건에 다른 장소가 있으면 지금 출발지와 도착지로 계산하고, reason 끝에 "출발지와 도착지는 위 입력칸에서 바꿀 수 있습니다."를 붙인다.
+- 조건을 만족하는 경로가 없으면 조건을 하나씩 풀어 다시 계산하고, 그 사실을 reason에 쓴다.
+- show_route를 부른 뒤에는 한 줄로만 답한다.`;
+  const out = await sample(prompt, { tools, modelTier: 'default', cache: false, signal });
+  // show_route 없이 끝났으면 마지막 계산의 1등을 띄운다
+  if (!pick && last) {
+    const u = used.get(last.d + '|' + last.dy), top = aiRank(get(last.d, last.dy), last.d, u.input).list[0];
+    if (top) pick = { id: top.c.r.id, sets: top.c.sets, dep: last.d, day: last.dy, reason: String((out && out.text) || '').trim().slice(0, 240), w: u.w, cond: u.input };
+  }
+  return pick;
+}
+
+function AiBox({ ai, onAsk, onCancel, onClear }) {
+  const [q, setQ] = useState('');
+  const submit = e => { e.preventDefault(); const t = q.trim(); if (t && !ai.busy) onAsk(t); };
+  const r = ai.res;
+  const crit = r ? [
+    ...Object.keys(AI_W0).filter(k => r.w[k] !== AI_W0[k] || k === 'transfer').map(k => `${AI_WT[k]} = ${r.w[k]}분`),
+    r.cond.max_walk_min != null ? `도보 ${r.cond.max_walk_min}분 이하` : null,
+    r.cond.max_transfers != null ? `환승 ${r.cond.max_transfers}회 이하` : null,
+    toMin(r.cond.arrive_by) != null ? `${hm(toMin(r.cond.arrive_by))}까지 도착` : null,
+    Array.isArray(r.cond.modes) && r.cond.modes.length ? r.cond.modes.join(', ') + '만' : null,
+    `${DAY_TXT[r.day]} ${hm(r.dep)} 출발`,
+  ].filter(Boolean) : [];
+  return (
+    <div className="mt-2.5">
+      <form onSubmit={submit} className="flex items-center gap-1.5">
+        <label htmlFor="aiq" className="sr-only">AI에게 조건 말하기</label>
+        <input id="aiq" value={q} onChange={e => setQ(e.target.value)} maxLength={200} autoComplete="off" placeholder="조건 입력 (예: 짐이 많아서 환승은 적게)" className="flex-1 min-w-0 h-10 rounded-md bg-soft px-3 text-[15px] placeholder:text-faint" />
+        {ai.busy
+          ? <button type="button" onClick={onCancel} className="h-10 px-3 rounded-md border border-line text-[14px] font-bold shrink-0 hover:border-ink">취소</button>
+          : <button type="submit" disabled={!q.trim()} className="h-10 px-3.5 rounded-md bg-acc text-[#1A1A1A] text-[14px] font-bold shrink-0 disabled:opacity-40">AI로 찾기</button>}
+      </form>
+      {ai.busy && <p className="mt-2 text-[13px] text-sub" aria-live="polite">{ai.step || '조건을 읽고 있습니다'}</p>}
+      {ai.err && !ai.busy && <p className="mt-2 text-[13px] text-red" role="alert">{ai.err}</p>}
+      {r && !ai.busy && (
+        <section className="mt-2.5 rounded-[10px] border border-line px-3 pt-2.5 pb-3" aria-label="AI 추천">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="h-[22px] px-2 rounded-[4px] bg-acc text-[#1A1A1A] text-[12px] font-bold inline-flex items-center shrink-0">AI 추천</span>
+            <span className="text-[13px] text-sub truncate">{r.q}</span>
+            <button type="button" onClick={onClear} aria-label="AI 추천 닫기" className="ml-auto w-7 h-7 shrink-0 grid place-items-center rounded text-faint hover:text-ink hover:bg-soft"><Ico n="close" size={14} /></button>
+          </div>
+          {r.reason && <p className="mt-2 text-[14px] leading-snug">{r.reason}</p>}
+          <p className="mt-2 text-[12px] text-sub leading-relaxed num">
+            <span className="font-bold text-ink mr-1.5">적용한 기준</span>
+            <span className="meta">{crit.map((t, i) => <span key={i}>{t}</span>)}</span>
+          </p>
+        </section>
+      )}
+    </div>
+  );
+}
+
 /* ───────── 전광판 (역 출구·정류장·대합실 화면용) ───────── */
 const HUBS = ['서울', '광화문', '강남', '여의도', '잠실', '홍대입구', '판교', '고속터미널', '왕십리', '건대입구', '신도림', '사당', '수원', '인천공항1터미널'];
 const U = n => `calc(var(--u) * ${n})`;
@@ -1431,6 +1598,9 @@ function App() {
   const [dayT, setDayT] = useState(() => DAY_KEYS[todayIdx()]);
   const [board, setBoard] = useState(() => parseBoardHash());
   const [rtSp, setRtSp] = useState(() => new Map());
+  const sample = useSample();
+  const [ai, setAi] = useState({ busy: false, step: '', err: '', res: null });
+  const aiCtl = useRef(null), pend = useRef(null), cur = useRef({});
 
   useEffect(() => { window.__mounted = true; rtProbe().then(ok => setRt(s => ({ ...s, ok }))); const id = setInterval(() => setTick(t => t + 1), 60000); return () => clearInterval(id); }, []);
   const depMin = useMemo(() => { if (timeMode === 'now') return nowMin(); const [h, m] = custom.split(':').map(Number); return h * 60 + m; }, [timeMode, custom, tick]);
@@ -1466,7 +1636,39 @@ function App() {
     if (fx && cx && calm.id !== fast.id && fx.busy - cx.busy >= 3) add(calm.id, '덜 붐빔');
     return m;
   }, [routes, exOf]);
-  useEffect(() => { setSel(sorted.length ? sorted[0].id : null); }, [base]);
+  // 새로 찾으면: AI가 고른 경로 → 보던 경로 → 첫 경로 순으로 선택을 남긴다
+  useEffect(() => {
+    const has = id => id != null && sorted.some(r => r.id === id), p = pend.current;
+    setSel(prev => has(p) ? p : has(prev) ? prev : (sorted.length ? sorted[0].id : null));
+  }, [base]);
+  useEffect(() => { pend.current = null; });
+  cur.current = { depMin, day, mode, timeMode };
+  useEffect(() => { aiCtl.current && aiCtl.current.abort(); setAi(a => a.res || a.busy || a.err ? { busy: false, step: '', err: '', res: null } : a); }, [from, to]);
+  const applyPick = p => {
+    const c = cur.current, md = p.sets.includes(c.mode) ? c.mode : p.sets[0];
+    setTimeMode('custom'); setCustom(hm(p.dep)); setDayT(DAY_KEYS[p.day]);
+    if (md !== c.mode) { setMode(md); save('fr3:mode', md); }
+    pend.current = p.id; setSel(p.id);
+  };
+  const askAi = async q => {
+    if (!sample || !from || !to) return;
+    aiCtl.current && aiCtl.current.abort();
+    const ctl = new AbortController(); aiCtl.current = ctl;
+    setAi({ busy: true, step: '', err: '', res: null });
+    try {
+      const p = await runAi({ sample, q, from, to, dep: depMin, day, signal: ctl.signal, onStep: s => { if (!ctl.signal.aborted) setAi(a => ({ ...a, step: s })); } });
+      if (ctl.signal.aborted) return;
+      if (!p) { setAi({ busy: false, step: '', err: '조건에 맞는 경로를 찾지 못했습니다. 조건을 바꿔 보세요.', res: null }); return; }
+      applyPick(p);
+      setAi({ busy: false, step: '', err: '', res: { ...p, q } });
+    } catch (e) {
+      if (ctl.signal.aborted) return;
+      const code = e && e.code;
+      setAi({ busy: false, step: '', res: null, err: code === 'not_granted' ? 'AI 사용이 허용되지 않았습니다.' : code === 'rate_limited' ? '요청이 많습니다. 잠시 뒤 다시 시도하세요.' : 'AI 응답을 받지 못했습니다. 다시 시도하세요.' });
+    }
+  };
+  const cancelAi = () => { aiCtl.current && aiCtl.current.abort(); setAi({ busy: false, step: '', err: '', res: null }); };
+  const aiId = ai.res && ai.res.dep === depMin && ai.res.day === day ? ai.res.id : null;
   const selRoute = routes.find(r => r.id === sel) || null;
   const max = Math.max(1, ...routes.map(r => r.total));
   // 고른 경로의 버스 구간이 지나는 서울 도로만 실시간 속도를 받아 온다 (로컬 서버 + 키가 있을 때)
@@ -1538,6 +1740,7 @@ function App() {
                 </>
               : <span className="ml-1 text-[15px] num text-sub">{DAY_TXT[day]} {hm(depMin)}</span>}
           </div>
+          {sample && from && to && <AiBox ai={ai} onAsk={askAi} onCancel={cancelAi} onClear={() => setAi({ busy: false, step: '', err: '', res: null })} />}
         </div>
 
         <div className="mt-3 border-t border-line sticky top-0 bg-panel z-10">
@@ -1570,7 +1773,7 @@ function App() {
         {rt.ok && timeMode === 'now' && (rt.busy || rt.err) && <p className="px-4 pt-2 text-[12px] text-sub">{rt.busy ? '실시간 도착 정보 확인 중' : '실시간 정보 수신 실패, 시간표 기준으로 표시 (' + rt.err + ')'}</p>}
 
         <ul>
-          {sorted.map(r => <RouteItem key={r.id} r={r} max={max} depMin={depMin} selected={sel === r.id} onSelect={() => setSel(sel === r.id ? null : r.id)} tags={tagsOf[r.id] || []} from={from} to={to} ctx={ctx} ex={exOf[r.id]} />)}
+          {(aiId ? [...sorted.filter(r => r.id === aiId), ...sorted.filter(r => r.id !== aiId)] : sorted).map(r => <RouteItem key={r.id} r={r} max={max} depMin={depMin} selected={sel === r.id} onSelect={() => setSel(sel === r.id ? null : r.id)} tags={aiId === r.id ? ['AI 추천', ...(tagsOf[r.id] || [])] : tagsOf[r.id] || []} from={from} to={to} ctx={ctx} ex={exOf[r.id]} />)}
         </ul>
 
         {routes.length > 0 && <p className="px-4 pt-3 text-[13px] text-sub leading-relaxed">시간표와 평균 속도로 계산한 예상 시간입니다. 붐비는 열차는 혼잡도 130% 이상(주의·혼잡)인 열차에 타고 있는 시간이고, 혼잡도는 서울교통공사 {DAY_TXT[day]} 30분 평균(한 칸 정원 160명 = 100%, 좌석 54석)입니다.</p>}
@@ -1591,6 +1794,7 @@ function App() {
             <dt className="text-ink font-semibold">탭</dt><dd>빠른길은 지하철·버스·환승 경로 전체에서 빠른 순, 버스+지하철은 둘 다 한 번 이상 타는 경로만</dd>
             <dt className="text-ink font-semibold">전광판</dt><dd>역 하나를 기준으로 주요 목적지까지 가장 빠른 길, 방향별 열차 혼잡도, 근처 버스를 번갈아 표시. 설정은 주소(#board…)에 저장</dd>
             <dt className="text-ink font-semibold">미반영</dt><dd>급행·직통 열차, 주말·공휴일 시간표, GTX-A, 공항리무진·시외버스, 경기·인천 도로 속도</dd>
+            <dt className="text-ink font-semibold">AI 길찾기</dt><dd>claude.ai에서 열었을 때만. Claude가 조건을 읽고 환승·도보·대기·붐비는 열차에 매길 가중치와 도착 시각, 출발 시각 같은 변수를 정하면, 경로와 숫자는 이 앱의 계산으로 냅니다. 점수 = 타는 시간×가중치 + 걷는 시간×가중치 + 기다리는 시간×가중치 + 환승 횟수×가중치 + 붐비는 열차 시간×가중치, 작을수록 위</dd>
             <dt className="text-ink font-semibold">실시간</dt><dd>로컬 서버(server.js)에 인증키가 있을 때만. 서울 열린데이터광장 실시간 지하철 도착정보, 공공데이터포털 서울·경기·인천 버스 도착정보, 서울 실시간 도로 소통 정보</dd>
           </dl>
         </details>
